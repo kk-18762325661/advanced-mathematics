@@ -38,19 +38,21 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 **其它限制：**
 
 - 不定积分只支持多项式/幂函数；三角函数等通用积分见 SymEngine 版。
+- `solve()` 只支持一次/二次（三次及以上报 `not supported`，不会静默给错答案）。
+- 幂运算遵循数学约定：`-2^2` = -4（与 Python/SymPy 一致），需要 `(-2)^2` 才得 4。
 - 符号化简很有限（常数折叠、合并 `*1`/`+0`），`x + x`、`2*x + 3*x`、`sin²+cos²` 这类合并/恒等式**未实现**。
 - 矩阵、集合、不等式求解集、复数运算未实现。
-- 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）。
-- 输出格式：`x^3*1/3` 等价于 `x³/3`；`diff(x^(1/2),x)` 输出 `x^1/2*1/2*x^-1` 等价于 `1/(2√x)`。
+- 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）；`20!` 可精确，超过 20 的阶乘报 `too large`。
+- **输出无歧义**：有理指数一定加括号（`x^(3/2)` 而非 `x^3/2`）；`1/(x^2)` 打印为 `(x^2)^-1`。这是硬性要求，测试里有断言。
 
 ### 回归测试
 
-固化了 32 条「输入 → 期望输出」用例（含本报告修过的所有 bug）：
+固化了 42 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
 
 ```bash
 g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
 python tests/run_tests.py ./advanced_mathematics
-# 32 passed, 0 failed
+# 42 passed, 0 failed
 ```
 
 ## 二、SymEngine 版 `advanced_mathematics_symengine.cpp`（完整功能路线）
