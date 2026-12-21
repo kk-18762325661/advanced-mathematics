@@ -62,6 +62,11 @@ CASES = [
     ("100!", "too large"),
     ("f(x)", "undefined function"),
     ("sin(x)%2", "symbolic operand"),
+    # 本轮：静默未求值 / 错误陈述 / 假精度
+    ("2+diff(x^2,x)", "only allowed at top level"),
+    ("integrate(x^2,x)+1", "only allowed at top level"),
+    ("solve(Eq(1,1),x)", "all real numbers"),
+    ("N(1/3,20)", "(approx)"),
 ]
 
 # 无歧义输出：这些模式绝不能出现在结果里
