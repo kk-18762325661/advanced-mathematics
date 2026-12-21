@@ -47,13 +47,17 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 
 ### 回归测试
 
-固化了 42 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
+固化了 46 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
 
 ```bash
 g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
 python tests/run_tests.py ./advanced_mathematics
-# 42 passed, 0 failed
+# 46 passed, 0 failed
 ```
+
+命令（`diff`/`integrate`/`solve` 等）只能出现在顶层；嵌在算式里会报明确错误，
+不会静默回显。`solve(Eq(1,1),x)` 返回 `all real numbers (identity)`。
+`N(...)` 超过 15 位有效数字会标注 `(approx)`。
 
 ## 二、SymEngine 版 `advanced_mathematics_symengine.cpp`（完整功能路线）
 
