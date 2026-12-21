@@ -30,12 +30,28 @@ g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics.exe
 
 Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上标下标、紧凑求和界）完整移植自 Python 版，输入方式一致。
 
-### 已知限制
+### 已知限制 / Known Issues
+
+**明确不支持的函数（会报 `not supported` 错误，不再静默回显输入）：**
+`expand()`、`factor()`、`simplify()`、`limit()`、`series()`、`latex()`、`apart()`、`cancel()`、`collect()`、`trigsimp()`。
+
+**其它限制：**
 
 - 不定积分只支持多项式/幂函数；三角函数等通用积分见 SymEngine 版。
-- 符号化简是基础的（常数折叠、合并 `*1`/`+0`），不如 SymPy 的 `simplify` 完整。
-- 矩阵、集合、级数、LaTeX 输出、不等式求解集未实现。
-- 有理数用 `long long` 分子分母，超大整数会溢出。
+- 符号化简很有限（常数折叠、合并 `*1`/`+0`），`x + x`、`2*x + 3*x`、`sin²+cos²` 这类合并/恒等式**未实现**。
+- 矩阵、集合、不等式求解集、复数运算未实现。
+- 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）。
+- 输出格式：`x^3*1/3` 等价于 `x³/3`；`diff(x^(1/2),x)` 输出 `x^1/2*1/2*x^-1` 等价于 `1/(2√x)`。
+
+### 回归测试
+
+固化了 32 条「输入 → 期望输出」用例（含本报告修过的所有 bug）：
+
+```bash
+g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
+python tests/run_tests.py ./advanced_mathematics
+# 32 passed, 0 failed
+```
 
 ## 二、SymEngine 版 `advanced_mathematics_symengine.cpp`（完整功能路线）
 
