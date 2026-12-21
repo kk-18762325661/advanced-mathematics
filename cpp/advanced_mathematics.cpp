@@ -654,7 +654,6 @@ static EP mkConst(const std::string &name) { EP e = makeExpr(Kind::Const); std::
 static EP mkNary(Kind k, const std::vector<EP> &args) { EP e = makeExpr(k); std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e); p->a = args; return e; }
 static EP mkFun(const std::string &name, const std::vector<EP> &args) { EP e = makeExpr(Kind::Fun); std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e); p->name = name; p->a = args; return e; }
 static EP mkPow(const EP &b, const EP &e) { std::vector<EP> v; v.push_back(b); v.push_back(e); return mkNary(Kind::Pow, v); }
-static EP mkDiv(const EP &a, const EP &b) { return mkFun("div", {a, b}); }
 static bool sameExpr(const EP &a, const EP &b) {
     if (a->k != b->k) return false;
     if (a->k == Kind::Num) return a->num.n == b->num.n && a->num.d == b->num.d;
@@ -836,10 +835,6 @@ static EP parseExpression(const std::string &s) {
 // =============================================================================
 // 第三部分：符号运算引擎
 // =============================================================================
-static bool isNum(const EP &e, long long *out = NULL) {
-    if (e->k == Kind::Num) { if (out) *out = e->num.n; return e->num.isInteger(); }
-    return false;
-}
 static double constValue(const EP &e, bool &ok) {
     ok = true;
     if (e->k == Kind::Num) return e->num.toDouble();
@@ -1353,7 +1348,9 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
             throw std::runtime_error("not supported: solve degree > 2 (only linear/quadratic are supported)");
         std::ostringstream os;
         if (deg == 0) {
-            os << "no solution";
+            // p(x) 恒为 0 -> 任意解；否则无解
+            if (std::fabs(c[0]) < 1e-9) os << "all real numbers (identity)";
+            else os << "no solution";
         } else if (deg == 1) {
             std::ostringstream s; s << std::setprecision(10) << (-c[0] / c[1]);
             os << s.str();
@@ -1400,7 +1397,11 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
         double v = evalDouble(e->a[0], vars);
         int digits = 6;
         if (e->a.size() >= 2 && e->a[1]->k == Kind::Num) digits = (int)e->a[1]->num.n;
+        // double 只有约 15-16 位有效数字，超过就是假精度
+        bool approx = digits > 15;
+        if (approx) digits = 15;
         std::ostringstream os; os << std::setprecision(digits) << v;
+        if (approx) os << " (approx)";
         handled = true;
         return mkFun("num", {mkSym(os.str())});
     }
@@ -1437,7 +1438,7 @@ static const char *EXAMPLES =
     "  N(pi, 12)                solve(Eq(2*x+3,7), x)\n";
 
 // 未实现的函数：遇到就报错，绝不静默回显成"结果"
-static void rejectUnsupported(const EP &e) {
+static void rejectUnsupported(const EP &e, bool nested = false) {
     if (e->k == Kind::Fun) {
         const std::string &f = e->name;
         if (f == "expand" || f == "factor" || f == "simplify" || f == "limit" || f == "apart"
@@ -1456,22 +1457,28 @@ static void rejectUnsupported(const EP &e) {
         if (f == "solve" || f == "diff" || f == "derivative" || f == "D"
             || f == "integrate" || f == "integral" || f == "latex" || f == "N"
             || f == "summation" || f == "product") {
-            for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i]);
+            // 命令只在顶层求值；嵌在算式里不会算，必须明确报错（不能静默回显）
+            if (nested)
+                throw std::runtime_error("command " + f + "() is only allowed at top level");
+            for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i], true);
             return;
         }
+        // 已知函数白名单（集中维护，新增函数只改这一处）
+        static const std::set<std::string> KNOWN_FUNCTIONS = {
+            "Eq", "factorial", "factorial2", "fac", "dfac",
+            "sin", "cos", "tan", "cot", "sec", "csc",
+            "asin", "acos", "atan", "atan2",
+            "sinh", "cosh", "tanh", "exp",
+            "log", "ln", "log2", "log10",
+            "sqrt", "cbrt", "root", "Abs", "abs",
+            "sign", "floor", "ceiling", "deg",
+            "Min", "Max", "mul", "mod", "tuple",
+        };
         // 未知函数（用户自定义的 f(x) 等）不静默回显
-        if (f.size() && f[0] != ' ' && f != "Eq" && f != "factorial" && f != "factorial2"
-            && f != "sin" && f != "cos" && f != "tan" && f != "cot" && f != "sec" && f != "csc"
-            && f != "asin" && f != "acos" && f != "atan" && f != "atan2"
-            && f != "sinh" && f != "cosh" && f != "tanh" && f != "exp"
-            && f != "log" && f != "ln" && f != "log2" && f != "log10"
-            && f != "sqrt" && f != "cbrt" && f != "root" && f != "Abs" && f != "abs"
-            && f != "sign" && f != "floor" && f != "ceiling" && f != "deg"
-            && f != "Min" && f != "Max" && f != "mul" && f != "mod" && f != "tuple"
-            && f != " GoldenRatio" && f != "fac" && f != "dfac")
+        if (!f.empty() && KNOWN_FUNCTIONS.find(f) == KNOWN_FUNCTIONS.end())
             throw std::runtime_error("undefined function: " + f + "(...)");
     }
-    for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i]);
+    for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i], true);
 }
 
 static void printResult(const EP &e) {
