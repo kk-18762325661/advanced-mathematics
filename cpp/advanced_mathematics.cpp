@@ -749,29 +749,37 @@ private:
         return lhs;
     }
     EP parseTerm() {
-        EP lhs = parsePower();
+        EP lhs = parseUnary();
         while (true) {
-            if (accept("*")) lhs = mkNary(Kind::Mul, {lhs, parsePower()});
-            else if (accept("/")) lhs = mkNary(Kind::Mul, {lhs, mkPow(parsePower(), mkInt(-1))});
-            else if (accept("//")) lhs = mkFun("floor", {mkNary(Kind::Mul, {lhs, mkPow(parsePower(), mkInt(-1))})});
-            else if (accept("%")) lhs = mkFun("mod", {lhs, parsePower()});
+            if (accept("*")) lhs = mkNary(Kind::Mul, {lhs, parseUnary()});
+            else if (accept("/")) lhs = mkNary(Kind::Mul, {lhs, mkPow(parseUnary(), mkInt(-1))});
+            else if (accept("//")) lhs = mkFun("floor", {mkNary(Kind::Mul, {lhs, mkPow(parseUnary(), mkInt(-1))})});
+            else if (accept("%")) lhs = mkFun("mod", {lhs, parseUnary()});
             else if (peek().t == Tok::Num || peek().t == Tok::Id || peek().t == Tok::LParen)
-                lhs = mkNary(Kind::Mul, {lhs, parsePower()});  // 隐式乘法
+                lhs = mkNary(Kind::Mul, {lhs, parseUnary()});  // 隐式乘法
             else break;
         }
         return lhs;
     }
+    // 一元运算：负号优先级低于 ^（所以 -2^2 = -(2^2) = -4）
+    EP parseUnary() {
+        if (accept("+")) return parseUnary();
+        if (accept("-")) {
+            std::vector<EP> m; m.push_back(mkInt(-1)); m.push_back(parseUnary());
+            return mkNary(Kind::Mul, m);
+        }
+        return parsePower();
+    }
+    // 幂：右结合，指数可以是一元表达式（2^-3、2^3^2）
     EP parsePower() {
-        EP base = parseUnary();
+        EP base = parseAtomWithFactorial();
         if (accept("^")) {
-            EP exp = parsePower();  // 右结合
+            EP exp = parseUnary();
             return mkPow(base, exp);
         }
         return base;
     }
-    EP parseUnary() {
-        if (accept("+")) return parseUnary();
-        if (accept("-")) return mkNary(Kind::Mul, {mkInt(-1), parseUnary()});
+    EP parseAtomWithFactorial() {
         EP atom = parseAtom();
         // 后缀阶乘：5!  或  5!!（双阶乘）
         int count = 0;
@@ -1150,8 +1158,11 @@ static std::string exprToString(const EP &e, int parentPrec = 0) {
         // 底数和指数：非原子表达式必须加括号，避免 x^2^-1 这类歧义
         EP base = e->a[0], expn = e->a[1];
         std::string bs = exprToString(base, 0), es = exprToString(expn, 0);
-        bool baseAtom = (base->k == Kind::Num || base->k == Kind::Sym || base->k == Kind::Const);
-        bool expAtom = (expn->k == Kind::Num || expn->k == Kind::Sym || expn->k == Kind::Const);
+        // 有理数（如 1/2、3/2）渲染成 n/d 不原子，必须加括号
+        bool baseAtom = ((base->k == Kind::Num && base->num.d == 1)
+                         || base->k == Kind::Sym || base->k == Kind::Const);
+        bool expAtom = ((expn->k == Kind::Num && expn->num.d == 1)
+                        || expn->k == Kind::Sym || expn->k == Kind::Const);
         s = (baseAtom ? bs : "(" + bs + ")") + "^" + (expAtom ? es : "(" + es + ")");
     } else if (e->k == Kind::Fun) {
         std::string name = e->name;
@@ -1245,11 +1256,13 @@ static bool evalExactFunction(const EP &e, Rational &out) {
         if (r * r == x.n && x.d == 1) { out = Rational(r); return true; }
         return false;
     }
-    if (f == "factorial" && v.size() == 1 && x.isInteger() && x.n >= 0 && x.n <= 20) {
+    if (f == "factorial" && v.size() == 1 && x.isInteger() && x.n >= 0) {
+        if (x.n > 20) throw std::runtime_error("factorial too large for 64-bit exact integer (n > 20)");
         long long r = 1; for (long long i = 2; i <= x.n; ++i) r *= i;
         out = Rational(r); return true;
     }
-    if (f == "factorial2" && v.size() == 1 && x.isInteger() && x.n >= 0 && x.n <= 30) {
+    if (f == "factorial2" && v.size() == 1 && x.isInteger() && x.n >= 0) {
+        if (x.n > 30) throw std::runtime_error("double factorial too large for 64-bit exact integer");
         long long r = 1; for (long long i = x.n; i > 1; i -= 2) r *= i;
         out = Rational(r); return true;
     }
@@ -1327,9 +1340,17 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
             && e->a[1]->k == Kind::Sym)
             var = e->a[1]->name;
         std::vector<double> c = polyCoeffs(p, var, 3);  // c[k] = a_k (x^k 的系数)
-        // 找最高次非零系数
         int deg = 0;
         for (int k = 3; k >= 0; --k) if (std::fabs(c[k]) > 1e-9) { deg = k; break; }
+        // 数值采样检测高次项：若 p(10) 与三次截断模型偏差显著，说明有更高次项
+        // （不继续符号求导，否则表达式树爆炸）
+        std::map<std::string, double> probe; probe[var] = 10.0;
+        double actual10 = evalDouble(p, probe);
+        double model10 = c[0] + c[1] * 10.0 + c[2] * 100.0 + c[3] * 1000.0;
+        if (std::fabs(actual10 - model10) > 1e-6 * std::max(1.0, std::fabs(actual10)))
+            throw std::runtime_error("not supported: solve degree > 3 (only linear/quadratic are supported)");
+        if (deg > 2)
+            throw std::runtime_error("not supported: solve degree > 2 (only linear/quadratic are supported)");
         std::ostringstream os;
         if (deg == 0) {
             os << "no solution";
@@ -1344,8 +1365,6 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
                     << ((-c[1] + sq) / (2 * c[2])) << ", " << ((-c[1] - sq) / (2 * c[2]));
                 os << s.str();
             } else os << "complex roots (not shown)";
-        } else {
-            os << "degree-" << deg << " polynomial (numeric roots not shown)";
         }
         handled = true;
         return mkFun("solutions", {mkSym(os.str())});
@@ -1421,10 +1440,36 @@ static const char *EXAMPLES =
 static void rejectUnsupported(const EP &e) {
     if (e->k == Kind::Fun) {
         const std::string &f = e->name;
-        // Eq 是语法结构（solve 的参数），不是求值函数
         if (f == "expand" || f == "factor" || f == "simplify" || f == "limit" || f == "apart"
             || f == "cancel" || f == "collect" || f == "trigsimp" || f == "series" || f == "latex")
             throw std::runtime_error("not supported: " + f + "() (this prototype does not implement it; see README Known Issues)");
+        // 绝不能把内部节点名泄漏给用户
+        if (f == "div" || f == "solutions" || f == "num"
+            || f == "unevaluated" || f == "Derivative(sin" || f == "Derivative(cos")
+            throw std::runtime_error("internal representation leaked: " + f + " (report this as a bug)");
+        // 符号取模无意义：mod 含自由变量时不能回显内部名，明确报错
+        if (f == "mod") {
+            std::set<std::string> mv; collectVars(e, mv);
+            if (!mv.empty()) throw std::runtime_error("modulo with symbolic operand is not supported");
+        }
+        // 命令函数由 tryFunctionCommand 处理，不能在这里拦
+        if (f == "solve" || f == "diff" || f == "derivative" || f == "D"
+            || f == "integrate" || f == "integral" || f == "latex" || f == "N"
+            || f == "summation" || f == "product") {
+            for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i]);
+            return;
+        }
+        // 未知函数（用户自定义的 f(x) 等）不静默回显
+        if (f.size() && f[0] != ' ' && f != "Eq" && f != "factorial" && f != "factorial2"
+            && f != "sin" && f != "cos" && f != "tan" && f != "cot" && f != "sec" && f != "csc"
+            && f != "asin" && f != "acos" && f != "atan" && f != "atan2"
+            && f != "sinh" && f != "cosh" && f != "tanh" && f != "exp"
+            && f != "log" && f != "ln" && f != "log2" && f != "log10"
+            && f != "sqrt" && f != "cbrt" && f != "root" && f != "Abs" && f != "abs"
+            && f != "sign" && f != "floor" && f != "ceiling" && f != "deg"
+            && f != "Min" && f != "Max" && f != "mul" && f != "mod" && f != "tuple"
+            && f != " GoldenRatio" && f != "fac" && f != "dfac")
+            throw std::runtime_error("undefined function: " + f + "(...)");
     }
     for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i]);
 }
@@ -1444,6 +1489,8 @@ static void printResult(const EP &e) {
     }
     Rational rat;
     if (evalRational(e, rat)) { std::cout << rat.str() << std::endl; return; }
+    // 函数节点的精确值（20!、sqrt(16) 等）——必须进主路径，否则掉到浮点近似
+    if (evalExactFunction(e, rat)) { std::cout << rat.str() << std::endl; return; }
     // 无自由变量的表达式：尝试数值求值并输出近似值
     std::set<std::string> vars;
     collectVars(e, vars);
