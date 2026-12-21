@@ -30,7 +30,7 @@ CASES = [
     # 求导
     ("diff(x^3,x)", "3*x^2"),
     ("diff(sin(x),x)", "cos(x)"),
-    ("diff(x^(1/2),x)", "x^-1/2"),  # 允许 x^1/2*1/2*x^-1 形式，见下方 fuzzy
+    ("diff(x^(1/2),x)", "x^(1/2)*1/2*x^-1"),  # 有理指数必须带括号，无歧义
     # 积分
     ("integrate(x^2,x)", "x^3*1/3"),
     ("∫_(0)^(1) x² dx", "1/3"),
@@ -51,11 +51,24 @@ CASES = [
     ("2^10000", "overflow"),
     ("10^18*10^18", "overflow"),
     ("sin(1,2)", "1 argument"),
+    # 本轮：错答案与无歧义输出
+    ("solve(Eq(x^4-1,0),x)", "degree > 3"),
+    ("-2^2", "-4"),
+    ("(-2)^2", "4"),
+    ("2^-3", "1/8"),
+    ("x^(3/2)", "x^(3/2)"),          # 不能是 x^3/2
+    ("1/(x^2)", "(x^2)^-1"),         # 不能是 x^2^-1
+    ("20!", "2432902008176640000"),  # 精确整数，不能是浮点
+    ("100!", "too large"),
+    ("f(x)", "undefined function"),
+    ("sin(x)%2", "symbolic operand"),
 ]
 
-# 这些用例允许等价的多种写法
-FUZZY = {
-    "diff(x^(1/2),x)": ["x^-1/2", "x^1/2*1/2*x^-1", "1/(2*sqrt(x))"],
+# 无歧义输出：这些模式绝不能出现在结果里
+FORBIDDEN = {
+    "x^(3/2)": ["x^3/2"],            # 会被读成 x³/2
+    "diff(x^(1/2),x)": ["x^1/2*"],   # 会被读成 x/2
+    "1/(x^2)": ["x^2^-1"],
 }
 
 
@@ -80,8 +93,12 @@ def main():
     passed = failed = 0
     for expr, expected in CASES:
         actual = run_one(exe, expr)
-        accepted = FUZZY.get(expr, [expected])
-        ok = any(a in actual for a in accepted)
+        ok = expected in actual
+        # 无歧义断言：禁止的歧义写法出现即判失败
+        for bad in FORBIDDEN.get(expr, []):
+            if bad in actual:
+                ok = False
+                print("  (ambiguous output contains %r)" % bad)
         if ok:
             passed += 1
             print("PASS  %-30s -> %s" % (expr, actual[:50]))
