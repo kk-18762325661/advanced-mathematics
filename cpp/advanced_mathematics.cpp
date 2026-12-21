@@ -66,10 +66,6 @@ struct Rational {
         n /= g; d /= g;
     }
     // 用 __int128 做中间计算，溢出时抛异常而不是静默给错值
-    static long long checked(long long v) {
-        if (v > LLONG_MAX || v < LLONG_MIN) throw std::runtime_error("integer overflow (64-bit limit exceeded)");
-        return v;
-    }
     Rational operator+(const Rational &o) const {
         __int128 nn = (__int128)n * o.d + (__int128)o.n * d;
         __int128 dd = (__int128)d * o.d;
@@ -758,6 +754,7 @@ private:
             if (accept("*")) lhs = mkNary(Kind::Mul, {lhs, parsePower()});
             else if (accept("/")) lhs = mkNary(Kind::Mul, {lhs, mkPow(parsePower(), mkInt(-1))});
             else if (accept("//")) lhs = mkFun("floor", {mkNary(Kind::Mul, {lhs, mkPow(parsePower(), mkInt(-1))})});
+            else if (accept("%")) lhs = mkFun("mod", {lhs, parsePower()});
             else if (peek().t == Tok::Num || peek().t == Tok::Id || peek().t == Tok::LParen)
                 lhs = mkNary(Kind::Mul, {lhs, parsePower()});  // 隐式乘法
             else break;
@@ -870,6 +867,18 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             for (size_t i = 0; i < e->a.size(); ++i) v.push_back(evalDouble(e->a[i], vars));
             double x = v.empty() ? 0 : v[0];
             const std::string &f = e->name;
+            // 参数个数校验：单参数函数多给参数应报错，不能静默丢弃
+            static const char *unary[] = {
+                "sin","cos","tan","cot","sec","csc","asin","acos","atan",
+                "sinh","cosh","tanh","exp","log2","log10","sqrt","cbrt",
+                "Abs","abs","sign","floor","ceiling","factorial","factorial2","deg","N"
+            };
+            for (size_t k = 0; k < sizeof(unary)/sizeof(unary[0]); ++k) {
+                if (f == unary[k] && v.size() != 1)
+                    throw std::runtime_error(f + "() expects 1 argument, got " + std::to_string((int)v.size()));
+            }
+            if (f == "root" && (v.empty() || v.size() > 2))
+                throw std::runtime_error("root() expects 1 or 2 arguments, got " + std::to_string((int)v.size()));
             if (f == "sin") return std::sin(x);
             if (f == "cos") return std::cos(x);
             if (f == "tan") return std::tan(x);
@@ -887,13 +896,26 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             if (f == "log" || f == "ln") return v.size() > 1 ? std::log(x) / std::log(v[1]) : std::log(x);
             if (f == "log2") return std::log(x) / std::log(2.0);
             if (f == "log10") return std::log10(x);
-            if (f == "sqrt") return std::sqrt(x);
+            if (f == "sqrt") {
+                if (x < 0) throw std::runtime_error("sqrt of negative number (use I for imaginary unit)");
+                return std::sqrt(x);
+            }
             if (f == "cbrt") return x < 0 ? -std::pow(-x, 1.0 / 3.0) : std::pow(x, 1.0 / 3.0);
-            if (f == "root") return v.size() > 1 ? std::pow(x, 1.0 / v[1]) : std::sqrt(x);
+            if (f == "root") {
+                double deg = v.size() > 1 ? v[1] : 2;
+                if (x < 0 && std::fmod(deg, 2.0) == 0)
+                    throw std::runtime_error("even root of negative number (use I for imaginary unit)");
+                return std::pow(x, 1.0 / deg);
+            }
             if (f == "Abs" || f == "abs") return std::fabs(x);
             if (f == "sign") return x > 0 ? 1 : (x < 0 ? -1 : 0);
             if (f == "floor") return std::floor(x);
             if (f == "ceiling") return std::ceil(x);
+            if (f == "mod") {
+                if (v.size() != 2) throw std::runtime_error("mod() expects 2 arguments");
+                if (v[1] == 0) throw std::runtime_error("modulo by zero");
+                return std::fmod(x, v[1]);
+            }
             if (f == "factorial" || f == "fac") { double r = 1; for (int k = 2; k <= (int)x; ++k) r *= k; return r; }
             if (f == "factorial2" || f == "dfac") { double r = 1; for (int k = (int)x; k > 1; k -= 2) r *= k; return r; }
             if (f == "deg") return x * 3.14159265358979323846 / 180.0;
@@ -925,7 +947,18 @@ static bool evalRational(const EP &e, Rational &out) {
     if (e->k == Kind::Pow) {
         Rational b, x;
         if (!evalRational(e->a[0], b) || !evalRational(e->a[1], x)) return false;
-        if (!x.isInteger() || x.n < -100 || x.n > 100) return false;
+        if (!x.isInteger()) return false;
+        if (x.n > 100 || x.n < -100) {
+            // 大整数幂：能精确算就交给 __int128 检查，否则明确报错而非静默回显
+            long long mag = x.n > 0 ? x.n : -x.n;
+            __int128 acc = 1;
+            for (long long i = 0; i < mag && i < 20000; ++i) {
+                acc = (x.n >= 0) ? acc * b.n : acc * b.d;
+                if (acc > LLONG_MAX || acc < LLONG_MIN)
+                    throw std::runtime_error("integer overflow (result exceeds 64-bit range)");
+            }
+            return false;  // 未溢出但超出小指数范围 -> 交给数值路径
+        }
         Rational r(1);
         if (x.n >= 0) { for (long long i = 0; i < x.n; ++i) r = r * b; }
         else { for (long long i = 0; i < -x.n; ++i) r = r / b; }
@@ -1114,7 +1147,12 @@ static std::string exprToString(const EP &e, int parentPrec = 0) {
         }
         s = os.str();
     } else if (e->k == Kind::Pow) {
-        s = exprToString(e->a[0], prec) + "^" + exprToString(e->a[1], prec);
+        // 底数和指数：非原子表达式必须加括号，避免 x^2^-1 这类歧义
+        EP base = e->a[0], expn = e->a[1];
+        std::string bs = exprToString(base, 0), es = exprToString(expn, 0);
+        bool baseAtom = (base->k == Kind::Num || base->k == Kind::Sym || base->k == Kind::Const);
+        bool expAtom = (expn->k == Kind::Num || expn->k == Kind::Sym || expn->k == Kind::Const);
+        s = (baseAtom ? bs : "(" + bs + ")") + "^" + (expAtom ? es : "(" + es + ")");
     } else if (e->k == Kind::Fun) {
         std::string name = e->name;
         if (name.size() > 1 && name[0] == ' ') name = name.substr(1);
@@ -1213,6 +1251,11 @@ static bool evalExactFunction(const EP &e, Rational &out) {
     }
     if (f == "factorial2" && v.size() == 1 && x.isInteger() && x.n >= 0 && x.n <= 30) {
         long long r = 1; for (long long i = x.n; i > 1; i -= 2) r *= i;
+        out = Rational(r); return true;
+    }
+    if (f == "mod" && v.size() == 2 && v[0].isInteger() && v[1].isInteger()) {
+        if (v[1].n == 0) throw std::runtime_error("modulo by zero");
+        long long r = v[0].n % v[1].n;
         out = Rational(r); return true;
     }
     if ((f == "log" || f == "ln") && v.size() == 1 && x.n == 1) { out = Rational(0); return true; }
@@ -1360,9 +1403,10 @@ static const char *TIPS =
     "  Roots:         sqrt, root, √ ∛ ∜    √16, ∛27\n"
     "  Constants:     pi e I oo tau phi ∞\n"
     "  Functions:     sin cos tan ln log exp sqrt Abs floor ...\n"
-    "  Calculus:      diff(f,x)   integrate(f,x)   limit(f,x,a)\n"
-    "  Sums:          sum(...)    product(...)\n"
-    "  Equations:     solve(Eq(lhs,rhs), x)\n"
+    "  Calculus:      diff(f,x)   integrate(f,x)   (polynomials only)\n"
+    "  Sums:          sum(i=lo,hi,expr)  product(...)\n"
+    "  Equations:     solve(Eq(lhs,rhs), x)  (linear/quadratic)\n"
+    "  Not supported: expand/factor/simplify/limit/series/latex -> explicit error\n"
     "  Commands:      help / ? / 帮助, examples / 例子, quit / 退出\n";
 
 static const char *EXAMPLES =
@@ -1371,9 +1415,22 @@ static const char *EXAMPLES =
     "  sin(30°)                 log(e) + log10(100)\n"
     "  solve(Eq(x^2 - 4, 0), x) diff(sin(x), x)\n"
     "  integrate(x^2, x)        integrate(x^2, x, 0, 1)\n"
-    "  N(pi, 12)                factor / expand (basic)\n";
+    "  N(pi, 12)                solve(Eq(2*x+3,7), x)\n";
+
+// 未实现的函数：遇到就报错，绝不静默回显成"结果"
+static void rejectUnsupported(const EP &e) {
+    if (e->k == Kind::Fun) {
+        const std::string &f = e->name;
+        // Eq 是语法结构（solve 的参数），不是求值函数
+        if (f == "expand" || f == "factor" || f == "simplify" || f == "limit" || f == "apart"
+            || f == "cancel" || f == "collect" || f == "trigsimp" || f == "series" || f == "latex")
+            throw std::runtime_error("not supported: " + f + "() (this prototype does not implement it; see README Known Issues)");
+    }
+    for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i]);
+}
 
 static void printResult(const EP &e) {
+    rejectUnsupported(e);
     bool handled;
     EP r = tryFunctionCommand(e, handled);
     if (handled) {
