@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -64,12 +65,33 @@ struct Rational {
         long long g = gcdll(n, d);
         n /= g; d /= g;
     }
-    Rational operator+(const Rational &o) const { return Rational(n * o.d + o.n * d, d * o.d); }
-    Rational operator-(const Rational &o) const { return Rational(n * o.d - o.n * d, d * o.d); }
-    Rational operator*(const Rational &o) const { return Rational(n * o.n, d * o.d); }
+    // 用 __int128 做中间计算，溢出时抛异常而不是静默给错值
+    static long long checked(long long v) {
+        if (v > LLONG_MAX || v < LLONG_MIN) throw std::runtime_error("integer overflow (64-bit limit exceeded)");
+        return v;
+    }
+    Rational operator+(const Rational &o) const {
+        __int128 nn = (__int128)n * o.d + (__int128)o.n * d;
+        __int128 dd = (__int128)d * o.d;
+        if (nn > LLONG_MAX || nn < LLONG_MIN || dd > LLONG_MAX) throw std::runtime_error("integer overflow");
+        return Rational((long long)nn, (long long)dd);
+    }
+    Rational operator-(const Rational &o) const {
+        __int128 nn = (__int128)n * o.d - (__int128)o.n * d;
+        __int128 dd = (__int128)d * o.d;
+        if (nn > LLONG_MAX || nn < LLONG_MIN || dd > LLONG_MAX) throw std::runtime_error("integer overflow");
+        return Rational((long long)nn, (long long)dd);
+    }
+    Rational operator*(const Rational &o) const {
+        __int128 nn = (__int128)n * o.n, dd = (__int128)d * o.d;
+        if (nn > LLONG_MAX || nn < LLONG_MIN || dd > LLONG_MAX) throw std::runtime_error("integer overflow");
+        return Rational((long long)nn, (long long)dd);
+    }
     Rational operator/(const Rational &o) const {
         if (o.n == 0) throw std::runtime_error("division by zero");
-        return Rational(n * o.d, d * o.n);
+        __int128 nn = (__int128)n * o.d, dd = (__int128)d * o.n;
+        if (nn > LLONG_MAX || nn < LLONG_MIN || dd > LLONG_MAX || dd < LLONG_MIN) throw std::runtime_error("integer overflow");
+        return Rational((long long)nn, (long long)dd);
     }
     Rational operator-() const { return Rational(-n, d); }
     bool isInteger() const { return d == 1; }
@@ -324,12 +346,18 @@ static std::string replaceRoots(const std::string &input) {
 static std::string replaceAbsoluteValues(const std::string &input) {
     std::string expr = input;
     while (true) {
-        size_t l = expr.find('|');
-        if (l == std::string::npos) return expr;
-        size_t r = expr.find('|', l + 1);
-        if (r == std::string::npos) return expr;
-        if (r == l + 1) { expr = expr.substr(0, l) + "|" + expr.substr(r + 1); continue; }
-        expr = expr.substr(0, l) + "Abs(" + expr.substr(l + 1, r - l - 1) + ")" + expr.substr(r + 1);
+        // 收集所有 | 的位置，取最内层（相邻一对且中间非空）
+        std::vector<size_t> bars;
+        for (size_t i = 0; i < expr.size(); ++i) if (expr[i] == '|') bars.push_back(i);
+        if (bars.size() < 2) return expr;  // 不足一对或奇数个，交回解析器
+        size_t li = std::string::npos, ri = std::string::npos;
+        for (size_t k = 0; k + 1 < bars.size(); ++k) {
+            if (bars[k + 1] > bars[k] + 1) { li = k; ri = k + 1; break; }  // 中间非空
+        }
+        if (li == std::string::npos) return expr;
+        size_t l = bars[li], r = bars[ri];
+        std::string inner = expr.substr(l + 1, r - l - 1);
+        expr = expr.substr(0, l) + "Abs(" + inner + ")" + expr.substr(r + 1);
     }
 }
 
@@ -867,6 +895,7 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             if (f == "floor") return std::floor(x);
             if (f == "ceiling") return std::ceil(x);
             if (f == "factorial" || f == "fac") { double r = 1; for (int k = 2; k <= (int)x; ++k) r *= k; return r; }
+            if (f == "factorial2" || f == "dfac") { double r = 1; for (int k = (int)x; k > 1; k -= 2) r *= k; return r; }
             if (f == "deg") return x * 3.14159265358979323846 / 180.0;
             if (f == "Min") { double r = x; for (size_t i = 1; i < v.size(); ++i) r = std::min(r, v[i]); return r; }
             if (f == "Max") { double r = x; for (size_t i = 1; i < v.size(); ++i) r = std::max(r, v[i]); return r; }
@@ -934,7 +963,7 @@ static EP simplify(const EP &e) {
     if (e->k == Kind::Pow) {
         EP b = simplify(e->a[0]), x = simplify(e->a[1]);
         if (x->k == Kind::Num && x->num.n == 0) return mkInt(1);
-        if (x->k == Kind::Num && x->num.n == 1) return b;
+        if (x->k == Kind::Num && x->num.n == 1 && x->num.d == 1) return b;
         return mkPow(b, x);
     }
     if (e->k == Kind::Fun) {
@@ -991,8 +1020,9 @@ static EP diffExpr(const EP &e, const std::string &var) {
     if (e->k == Kind::Pow) {
         EP b = e->a[0], x = e->a[1];
         if (x->k == Kind::Num) {
-            // d(b^n) = n*b^(n-1)*b'
-            return mkNary(Kind::Mul, {x, mkPow(b, mkNum(Rational(x->num.n - 1, 1))), diffExpr(b, var)});
+            // d(b^n) = n*b^(n-1)*b'，指数保留有理数（不能只取分子）
+            Rational newExp = x->num - Rational(1);
+            return mkNary(Kind::Mul, {x, mkPow(b, mkNum(newExp)), diffExpr(b, var)});
         }
         // 通用：b^x * (x' ln b + x b'/b)
         return mkNary(Kind::Mul, {
@@ -1181,6 +1211,10 @@ static bool evalExactFunction(const EP &e, Rational &out) {
         long long r = 1; for (long long i = 2; i <= x.n; ++i) r *= i;
         out = Rational(r); return true;
     }
+    if (f == "factorial2" && v.size() == 1 && x.isInteger() && x.n >= 0 && x.n <= 30) {
+        long long r = 1; for (long long i = x.n; i > 1; i -= 2) r *= i;
+        out = Rational(r); return true;
+    }
     if ((f == "log" || f == "ln") && v.size() == 1 && x.n == 1) { out = Rational(0); return true; }
     if (f == "log10" && v.size() == 1 && x.isInteger() && x.n > 0) {
         long long r = (long long)std::round(std::log10((double)x.n));
@@ -1208,11 +1242,24 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
     }
     if (f == "integrate" || f == "integral") {
         if (e->a.size() < 2) throw std::runtime_error("integrate(expr, variable[, lower, upper])");
-        EP r = integrateExpr(e->a[0], e->a[1]->k == Kind::Sym ? e->a[1]->name : "x");
-        if (e->a.size() >= 4) {
-            double lo = evalDouble(e->a[2], std::map<std::string, double>()), hi = evalDouble(e->a[3], std::map<std::string, double>());
+        // normalize 把带界积分产成 integrate(body,(var,lo,hi)) —— 第二参数是 tuple
+        EP loEP, hiEP;
+        std::string var = "x";
+        EP body = e->a[0];
+        if (e->a[1]->k == Kind::Fun && e->a[1]->name == "tuple") {
+            std::vector<EP> t = e->a[1]->a;
+            if (t.empty()) throw std::runtime_error("integrate: empty variable tuple");
+            if (t[0]->k == Kind::Sym) var = t[0]->name;
+            if (t.size() >= 3) { loEP = t[1]; hiEP = t[2]; }
+        } else {
+            if (e->a[1]->k == Kind::Sym) var = e->a[1]->name;
+            if (e->a.size() >= 4) { loEP = e->a[2]; hiEP = e->a[3]; }
+        }
+        EP r = integrateExpr(body, var);
+        if (loEP && hiEP) {
+            double lo = evalDouble(loEP, std::map<std::string, double>());
+            double hi = evalDouble(hiEP, std::map<std::string, double>());
             std::map<std::string, double> v1, v2;
-            std::string var = e->a[1]->k == Kind::Sym ? e->a[1]->name : "x";
             v1[var] = lo; v2[var] = hi;
             double val = evalDouble(r, v2) - evalDouble(r, v1);
             // 尝试用小分母有理数精确表示（1/3、1/2 等）
