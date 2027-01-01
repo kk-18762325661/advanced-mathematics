@@ -69,7 +69,9 @@ CASES = [
     ("log(0)", "undefined", True),
     ("log(-1)", "undefined", True),
     ("1/0", "division by zero", True),
-    ("1e308*10", "e+309", False),             # SymPy 精确浮点，不卡死
+    ("1e308*10", "number out of range", True),  # 与 C++ 版一致：超出 double 上限直接报错
+    ("1e308*1e308", "number out of range", True),
+    ("1e309", "number out of range", True),
     ("solve(x^2 = 4, y)", "does not appear", True),
     ("Matrix([[1]])", "1", False),
     ("Matrix([[1,2],[3,4]]) + Matrix([[1]])", "Matrix size mismatch", True),
