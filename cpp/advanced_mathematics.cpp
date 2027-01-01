@@ -926,6 +926,119 @@ static bool containsConst(const EP &e, const std::string &name) {
     return false;
 }
 
+static bool evalRational(const EP &e, Rational &out);  // 前向声明
+
+// 把表达式精确分解为 coef * pi（coef 为有理数）；含浮点扰动或非 pi 因子返回 false
+static bool piRationalCoef(const EP &e, Rational &coef) {
+    if (e->k == Kind::Const) {
+        if (e->name == "pi") { coef = Rational(1); return true; }
+        if (e->name == "tau") { coef = Rational(2); return true; }
+        return false;
+    }
+    if (e->k == Kind::Real) return false;
+    Rational r;
+    if (evalRational(e, r)) { coef = Rational(0); return true; }
+    if (e->k == Kind::Add) {
+        Rational total(0);
+        for (size_t i = 0; i < e->a.size(); ++i) {
+            Rational part;
+            if (!piRationalCoef(e->a[i], part)) return false;
+            total = total + part;
+        }
+        coef = total;
+        return true;
+    }
+    if (e->k == Kind::Mul) {
+        Rational prod(1);
+        bool foundPi = false;
+        for (size_t i = 0; i < e->a.size(); ++i) {
+            Rational factor;
+            if (evalRational(e->a[i], factor)) { prod = prod * factor; continue; }
+            Rational part;
+            if (foundPi || !piRationalCoef(e->a[i], part)) return false;
+            foundPi = true;
+            prod = prod * part;
+        }
+        if (!foundPi) return false;
+        coef = prod;
+        return true;
+    }
+    return false;
+}
+
+static double evalDouble(const EP &e, const std::map<std::string, double> &vars);  // 前向声明
+
+// 精确判定三角极点：halfPiOdd=true 判 k·pi/2（k 为奇数），false 判 k·pi（k 为整数）
+static bool trigPole(const EP &arg, bool halfPiOdd) {
+    if (!containsConst(arg, "pi") && !containsConst(arg, "tau")) return false;
+    Rational c;
+    if (!piRationalCoef(arg, c)) return false;
+    if (halfPiOdd) {
+        Rational twice = c * Rational(2);
+        return twice.isInteger() && (twice.n % 2 != 0);
+    }
+    return c.isInteger();
+}
+
+// 把含 pi 的参数精确拆成 c*pi + d，避免 pi 的 double 残差在极点附近被放大
+static bool piLinearDecompose(const EP &e, Rational &coef, double &rest) {
+    bool hasPi = containsConst(e, "pi") || containsConst(e, "tau");
+    if (!hasPi) {
+        try { rest = evalDouble(e, std::map<std::string, double>()); }
+        catch (...) { return false; }
+        coef = Rational(0);
+        return std::isfinite(rest);
+    }
+    if (e->k == Kind::Const && (e->name == "pi" || e->name == "tau")) {
+        coef = Rational(e->name == "pi" ? 1 : 2);
+        rest = 0.0;
+        return true;
+    }
+    if (e->k == Kind::Add) {
+        Rational c(0);
+        double d = 0;
+        for (size_t i = 0; i < e->a.size(); ++i) {
+            Rational ci; double di;
+            if (!piLinearDecompose(e->a[i], ci, di)) return false;
+            c = c + ci;
+            d += di;
+        }
+        coef = c; rest = d;
+        return std::isfinite(d);
+    }
+    if (e->k == Kind::Mul) {
+        Rational c(0), scale(1);
+        for (size_t i = 0; i < e->a.size(); ++i) {
+            Rational ci; double di;
+            if (!piLinearDecompose(e->a[i], ci, di)) return false;
+            if (ci.n == 0) {
+                Rational sr;
+                if (!evalRational(e->a[i], sr)) return false;  // 非有理缩放，保守拒绝
+                scale = scale * sr;
+                continue;
+            }
+            if (c.n != 0 || di != 0.0) return false;  // 非线性或交叉项，保守拒绝
+            c = ci;
+        }
+        coef = c * scale;
+        rest = 0.0;
+        return true;
+    }
+    return false;
+}
+
+// 三角周期归约：参数 = c*pi + d -> frac*pi + d（含 flip 符号与半 pi 标记）
+static bool trigReduce(const EP &arg, double &fracPi, double &d, bool &flip, bool &halfPi) {
+    Rational c;
+    if (!piLinearDecompose(arg, c, d)) return false;
+    long long fl = (c.n >= 0) ? (c.n / c.d) : -((-c.n + c.d - 1) / c.d);
+    flip = (fl % 2 != 0);
+    Rational rem = c - Rational(fl);
+    halfPi = (rem.n * 2 == rem.d);
+    fracPi = rem.toDouble();
+    return true;
+}
+
 static double checkFinite(double v, const char *context) {
     if (!std::isfinite(v))
         throw std::runtime_error(std::string("number out of range (") + context + " overflow)");
@@ -946,23 +1059,49 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
         }
         case Kind::Const: return 0;
         case Kind::Add: {
+            // ∞ - ∞ / ∞ + (-∞) 是不定式 NaN，不是加法溢出
+            bool hasPosInf = false, hasNegInf = false;
             double s = 0;
             for (size_t i = 0; i < e->a.size(); ++i) {
-                s += evalDouble(e->a[i], vars);
+                double f = evalDouble(e->a[i], vars);
+                if (std::isinf(f)) {
+                    if (f > 0) hasPosInf = true; else hasNegInf = true;
+                    continue;
+                }
+                s += f;
                 checkFinite(s, "addition");
             }
+            if (hasPosInf && hasNegInf) throw std::runtime_error("undefined (NaN)");
+            if (hasPosInf || hasNegInf) return hasPosInf ? INFINITY : -INFINITY;
             return s;
         }
         case Kind::Mul: {
+            // 0/0（0 与 0 的负次幂同现）是不定式 NaN；∞*0 同样是 NaN
+            bool zeroBaseNegPow = false, hasZeroFactor = false;
+            for (size_t i = 0; i < e->a.size(); ++i) {
+                Rational r;
+                if (evalRational(e->a[i], r) && r.n == 0) hasZeroFactor = true;
+                if (e->a[i]->k == Kind::Pow && e->a[i]->a.size() == 2) {
+                    Rational br, er;
+                    if (evalRational(e->a[i]->a[0], br) && br.n == 0
+                        && evalRational(e->a[i]->a[1], er) && er.n < 0)
+                        zeroBaseNegPow = true;
+                }
+            }
+            if (zeroBaseNegPow && hasZeroFactor) throw std::runtime_error("undefined (NaN)");
             double s = 1;
-            bool hasZero = false;
+            bool hasZero = false, hasInf = false, neg = false;
             for (size_t i = 0; i < e->a.size(); ++i) {
                 double f = evalDouble(e->a[i], vars);
+                if (std::isinf(f)) { hasInf = true; if (f < 0) neg = !neg; continue; }
                 if (f == 0.0) { hasZero = true; continue; }
-                s *= f;
+                if (f < 0) neg = !neg;
+                s *= std::fabs(f);
                 checkFinite(s, "multiplication");
             }
-            return hasZero ? 0.0 : s;
+            if (hasInf && hasZero) throw std::runtime_error("undefined (NaN)");
+            if (hasInf) return neg ? -INFINITY : INFINITY;
+            return hasZero ? 0.0 : (neg ? -s : s);
         }
         case Kind::Pow: {
             double b = evalDouble(e->a[0], vars), p = evalDouble(e->a[1], vars);
@@ -986,33 +1125,59 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             }
             if (f == "root" && (v.empty() || v.size() > 2))
                 throw std::runtime_error("root() expects 1 or 2 arguments, got " + std::to_string((int)v.size()));
-            // 含 pi / tau 的角度：消除 sin(pi)、cos(pi) 的浮点残差
-            bool symbolicAngle = !e->a.empty() && containsConst(e->a[0], "pi");
-            if (symbolicAngle && (f == "sin" || f == "cos")) {
-                double r = (f == "sin") ? std::sin(x) : std::cos(x);
-                if (std::fabs(r) < 1e-12) return 0.0;
-                if (std::fabs(std::fabs(r) - 1.0) < 1e-12) return r < 0 ? -1.0 : 1.0;
-                return r;
+            // 三角函数统一路径：极点按精确有理系数判定，参数按 c*pi + d 周期归约
+            bool symbolicAngle = !e->a.empty()
+                && (containsConst(e->a[0], "pi") || containsConst(e->a[0], "tau"));
+            if (f == "sin" || f == "cos" || f == "tan" || f == "cot" || f == "sec" || f == "csc") {
+                bool oddHalf = (f == "tan" || f == "sec");
+                bool hasPole = (f == "tan" || f == "cot" || f == "sec" || f == "csc");
+                if (hasPole && trigPole(e->a[0], oddHalf))
+                    throw std::runtime_error(std::string(f) + (oddHalf
+                        ? " is undefined at odd multiples of pi/2"
+                        : " is undefined at multiples of pi"));
+                double fracPi = 0, d = x;
+                bool flip = false, halfPi = false;
+                if (!symbolicAngle || !trigReduce(e->a[0], fracPi, d, flip, halfPi)) {
+                    fracPi = 0; d = x; flip = false; halfPi = false;
+                }
+                double sgn = flip ? -1.0 : 1.0;
+                double r;
+                if (halfPi) {
+                    // sin(pi/2+d)=cos d, cos(pi/2+d)=-sin d, tan(pi/2+d)=-1/tan d
+                    if (f == "sin") r = sgn * std::cos(d);
+                    else if (f == "cos") r = -sgn * std::sin(d);
+                    else if (f == "tan") r = -1.0 / std::tan(d);
+                    else if (f == "cot") r = -std::tan(d);
+                    else if (f == "sec") r = -sgn / std::sin(d);
+                    else r = sgn / std::cos(d);
+                } else {
+                    double a = fracPi * 3.14159265358979323846 + d;
+                    if (f == "sin") r = sgn * std::sin(a);
+                    else if (f == "cos") r = sgn * std::cos(a);
+                    else if (f == "tan") {
+                        if (std::cos(a) == 0.0)
+                            throw std::runtime_error("tan is undefined at odd multiples of pi/2");
+                        r = std::tan(a);
+                    } else if (f == "cot") {
+                        double t = std::tan(a);
+                        if (t == 0.0)
+                            throw std::runtime_error("cot is undefined at multiples of pi");
+                        r = 1.0 / t;
+                    } else if (f == "sec") {
+                        double c = std::cos(a);
+                        if (c == 0.0)
+                            throw std::runtime_error("sec is undefined at odd multiples of pi/2");
+                        r = sgn / c;
+                    } else {
+                        double s = std::sin(a);
+                        if (s == 0.0)
+                            throw std::runtime_error("csc is undefined at multiples of pi");
+                        r = sgn / s;
+                    }
+                }
+                if (r == 0.0) return 0.0;  // 不输出 -0
+                return checkFinite(r, f.c_str());
             }
-            if (f == "sin") return std::sin(x);
-            if (f == "cos") return std::cos(x);
-            if (f == "tan") {
-                if (std::fabs(std::cos(x)) < 1e-12)
-                    throw std::runtime_error("tan is undefined at odd multiples of pi/2");
-                double r = std::tan(x);
-                if (std::fabs(r) < 1e-12) return 0.0;
-                return r;
-            }
-            if (f == "cot") {
-                double s = std::sin(x);
-                if (std::fabs(s) < 1e-12)
-                    throw std::runtime_error("cot is undefined at multiples of pi");
-                double r = std::cos(x) / s;
-                if (std::fabs(r) < 1e-12) return 0.0;
-                return checkFinite(r, "cot");
-            }
-            if (f == "sec") return checkFinite(1.0 / std::cos(x), "sec");
-            if (f == "csc") return checkFinite(1.0 / std::sin(x), "csc");
             if (f == "asin" || f == "acos") {
                 if (x < -1.0 || x > 1.0)
                     throw std::runtime_error(f + " argument out of range [-1, 1]");
@@ -1122,6 +1287,7 @@ static bool evalRational(const EP &e, Rational &out) {
             }
             return false;  // 未溢出但超出小指数范围 -> 交给数值路径
         }
+        if (x.n < 0 && b.n == 0) return false;  // 0 的负次幂交给 evalDouble 区分 1/0 与 0/0
         Rational r(1);
         if (x.n >= 0) { for (long long i = 0; i < x.n; ++i) r = r * b; }
         else { for (long long i = 0; i < -x.n; ++i) r = r / b; }
@@ -1539,16 +1705,17 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
         handled = true;
         return mkFun("solutions", {mkSym(os.str())});
     }
-    // 帮助文本里的 sum(i=lo,hi,expr) 是 summation(body,(var,lo,hi)) 的别名
+    // 帮助文本里的 sum(i=lo,hi,expr) / product(i=lo,hi,expr) 是求和/求积的标准别名
     std::string sf = f;
     EP se = e;
-    if (f == "sum" && e->a.size() == 3 && e->a[0]->k == Kind::Fun && e->a[0]->name == "Eq"
+    if ((f == "sum" || f == "product") && e->a.size() == 3
+        && e->a[0]->k == Kind::Fun && e->a[0]->name == "Eq"
         && e->a[0]->a.size() == 2 && e->a[0]->a[0]->k == Kind::Sym) {
-        sf = "summation";
-        se = mkFun("summation", {e->a[2],
+        sf = (f == "sum") ? "summation" : "product";
+        se = mkFun(sf, {e->a[2],
             mkFun("tuple", {e->a[0]->a[0], e->a[0]->a[1], e->a[1]})});
     }
-    if (sf == "summation" || sf == "product") {
+    if (sf == "summation" || sf == "product" || f == "sum") {
         // summation(body, (var, lower, upper))
         if (se->a.size() >= 2 && se->a[1]->k == Kind::Fun && se->a[1]->name == "tuple" && se->a[1]->a.size() == 3) {
             std::string var = se->a[1]->a[0]->k == Kind::Sym ? se->a[1]->a[0]->name : "i";
@@ -1572,6 +1739,11 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
             handled = true;
             return mkNum(acc);
         }
+        // 参数形状不对必须明确报错，绝不能把内部节点原样回显给用户
+        std::string expected = (f == "sum" || f == "product")
+            ? (std::string(f) + "(var=lo,hi,expr)")
+            : (std::string(sf) + "(body,(var,lo,hi))");
+        throw std::runtime_error(f + "() expects " + expected);
     }
     if (f == "N") {
         std::map<std::string, double> vars;
@@ -1701,6 +1873,7 @@ static void printResult(const EP &e) {
     collectVars(e, vars);
     if (vars.empty()) {
         double v = evalDouble(e, std::map<std::string, double>());
+        if (std::isinf(v)) { std::cout << (v > 0 ? "∞" : "-∞") << std::endl; return; }
         checkFinite(v, "evaluation");
         std::ostringstream os;
         os << std::setprecision(15) << v;  // 与 Python 版/README 的 15 位有效数字一致
