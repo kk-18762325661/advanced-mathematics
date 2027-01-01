@@ -159,6 +159,39 @@ def safe_inverse_trig(func):
     return wrapper
 
 
+def safe_tan(value):
+    """tan 在 π/2 的奇数倍无定义，不给 zoo/巨大残差。"""
+    value = sp.sympify(value)
+    ratio = sp.simplify(2 * value / sp.pi)
+    if value.is_number and ratio.is_Integer and ratio % 2 != 0:
+        raise ValueError("tan is undefined at odd multiples of pi/2")
+    return sp.tan(value)
+
+
+def safe_cot(value):
+    """cot 在 π 的整数倍无定义。"""
+    value = sp.sympify(value)
+    if value.is_number and (value / sp.pi).is_integer:
+        raise ValueError("cot is undefined at multiples of pi")
+    return sp.cot(value)
+
+
+def safe_factorial(value):
+    """阶乘只对非负整数有定义。"""
+    value = sp.sympify(value)
+    if value.is_number and value.is_integer and value < 0:
+        raise ValueError("factorial is undefined for negative integers")
+    return sp.factorial(value)
+
+
+def safe_gamma(value):
+    """伽马函数在非正整数处有极点。"""
+    value = sp.sympify(value)
+    if value.is_number and value.is_integer and value <= 0:
+        raise ValueError("gamma is undefined at non-positive integers")
+    return sp.gamma(value)
+
+
 SOLVE_IDENTITY = "all real numbers (identity)"
 SOLVE_NO_SOLUTION = "no solution"
 
@@ -243,6 +276,11 @@ LOCAL_DICT.update({
     "log10": lambda value: safe_log(value, 10),
     "asin": safe_inverse_trig(sp.asin),
     "acos": safe_inverse_trig(sp.acos),
+    "tan": safe_tan,
+    "cot": safe_cot,
+    "factorial": safe_factorial,
+    "gamma": safe_gamma,
+    "abs": sp.Abs,
     "solve": safe_solve,
     "root": nth_root,
     "cbrt": lambda value: nth_root(value, 3),
@@ -725,7 +763,9 @@ def calculate(expression):
         transformations=TRANSFORMATIONS,
         evaluate=True,
     )
-    if result is sp.zoo or result is sp.nan or (hasattr(result, "has") and result.has(sp.zoo)):
+    if result is sp.nan or (hasattr(result, "has") and result.has(sp.nan)):
+        raise ValueError("undefined (NaN)")
+    if result is sp.zoo or (hasattr(result, "has") and result.has(sp.zoo)):
         raise ValueError("division by zero")
     return result
 
