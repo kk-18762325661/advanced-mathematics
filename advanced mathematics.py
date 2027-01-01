@@ -733,6 +733,9 @@ def calculate(expression):
 def format_result(value):
     if isinstance(value, str):
         return value  # solve 的恒等式 / 无解哨兵，与 C++ 版输出一致
+    # 与 C++ 版一致：有限浮点结果不得超过 double 上限，避免 1e308*10 之类静默给出假大数
+    if isinstance(value, sp.Float) and value.is_finite and abs(value) > sp.Float("1.7976931348623157e308"):
+        raise ValueError("number out of range (exceeds double precision)")
     # 超大/超小浮点数按科学计数法输出有限有效位，避免上百位小数的假精度
     if isinstance(value, sp.Float) and value.is_finite and (
         abs(value) >= sp.Float("1e15") or (value != 0 and abs(value) < sp.Float("1e-12"))
