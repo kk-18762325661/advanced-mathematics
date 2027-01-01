@@ -94,6 +94,22 @@ CASES = [
     ("summation(1/i^2,(i,1,oo))", "not supported: infinite summation"),
     ("Matrix([[1]])", "not supported: Matrix"),
     ("(-1)!", "factorial is undefined for negative integers"),
+    # 第七轮评审：三角极点精确判定、sec/csc 保护、product 别名与 NaN 语义
+    ("cot(1e-13)", "10000000000000"),
+    ("tan(1e-13)", "1e-013"),
+    ("tan(2e-13)", "2e-013"),
+    ("cot(pi/2+1e-13)", "-1e-013"),
+    ("tan(pi/2-1e-13)", "10000000000000"),
+    ("sec(pi/2)", "sec is undefined"),
+    ("csc(pi)", "csc is undefined"),
+    ("sec(0)", "1"),
+    ("csc(pi/2)", "1"),
+    ("product(i=1,5,i)", "120"),
+    ("sum(1,i=1,10)", "expects sum(var=lo,hi,expr)"),
+    ("oo-oo", "undefined (NaN)"),
+    ("oo*0", "undefined (NaN)"),
+    ("0/0", "undefined (NaN)"),
+    ("oo+1", "∞"),
 ]
 
 # 无歧义输出：这些模式绝不能出现在结果里
