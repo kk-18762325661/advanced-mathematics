@@ -527,85 +527,90 @@ def normalize(expression):
 # ---------------------------------------------------------------------------
 # 背景：parse_expr 的 global_dict 只清了 __builtins__，但 local_dict 里放着
 # SymPy 函数对象，例如 gcd.__globals__['__builtins__']['__import__'] 可以
-# 顺着属性链逃逸到任意代码执行。这里在 parse_expr 之前用 ast 做白名单校验：
-# 只放行算术表达式所需的语法节点，禁止属性访问 / 下标 / lambda / 推导式等。
+# 顺着属性链逃逸到任意代码执行。
 #
-# 允许的节点：常量、名字、二元/一元运算、函数调用、元组（求和界）、比较。
-# 函数名必须是 LOCAL_DICT 中登记过的，或少数明确安全的内建（如 Abs/Eq）。
-_ALLOWED_NODES = (
-    ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.Name, ast.Load,
-    ast.Constant, ast.Tuple, ast.Compare,
-    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
-    ast.USub, ast.UAdd, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
-    ast.keyword,
-)
-# 函数调用白名单：只有这些名字能作为函数调用（防止 gcd.__globals__ 之类逃逸）
-_ALLOWED_CALLS = set(LOCAL_DICT) | {
-    "Abs", "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "And", "Or", "Not", "Xor",
-    "Integer", "Float", "Rational", "Symbol", "symbols", "Function",
-    "Sum", "Product", "Limit", "Derivative", "Integral", "Matrix",
-    "FiniteSet", "Interval", "Union", "Intersection", "Complement",
-    "EmptySet", "ConditionSet", "ImageSet",
-}
-# 危险名字模式：双下划线开头/结尾的属性逃逸名，绝不允许出现
-_DANGEROUS_NAMES = {"__builtins__", "__import__", "__globals__", "__class__",
-                    "__dict__", "__subclasses__", "__mro__", "__getattribute__",
-                    "eval", "exec", "compile", "open", "input", "getattr",
-                    "setattr", "delattr", "vars", "dir", "help", "breakpoint"}
+# 校验必须在「字符层」做，而不是 ast 层：normalize() 之后的串是 SymPy 的
+# 输入语法（含 5!、2x、2π、Matrix([[..]]) 等），不是合法 Python，
+# ast.parse 会先炸掉这些官方示例。所有已知的逃逸链都必须经过 `.` 或 `__`，
+# 因此用字符级黑名单 + 少量安全属性白名单即可，且完全不影响数学输入语法。
+#
+# 安全属性白名单：只放行 TIPS/EXAMPLES 里出现的 SymPy 属性。
+_SAFE_ATTRIBUTES = ("Reals", "Integers", "Rationals", "Complexes", "inv", "T", "det")
+
+# 危险关键字：数学表达式用不到，且是代码执行的载体
+_DANGEROUS_KEYWORDS = ("lambda", "import", "exec", "eval", "compile", "open",
+                       "getattr", "setattr", "delattr", "vars", "breakpoint", "raise")
 
 # 资源上限：防止 9^9^9 这类表达式耗尽内存/CPU
 MAX_EXPONENT = 10_000          # 幂指数绝对值上限
-MAX_AST_NODES = 2_000          # 表达式节点数上限
 MAX_INPUT_LENGTH = 2_000       # 输入长度上限
 
 
+def _fold_constant(expr):
+    """只折叠纯数字/四则运算/括号的常量表达式；不安全或非常量返回 None。"""
+    if not re.fullmatch(r"[0-9\s+\-*/().]+", expr):
+        return None
+    try:
+        return eval(expr, {"__builtins__": {}}, {})
+    except (ValueError, ZeroDivisionError, SyntaxError, TypeError):
+        return None
+
+
 def validate_expression(normalized):
-    """对归一化后的字符串做白名单 + 资源校验，失败抛 ValueError。"""
+    """字符级安全校验 + 资源上限，失败抛 ValueError。"""
     if len(normalized) > MAX_INPUT_LENGTH:
         raise ValueError("expression too long (limit %d characters)" % MAX_INPUT_LENGTH)
 
-    # SymPy 的 convert_xor 把 ^ 当乘方；Python ast 里 ^ 是 BitXor，
-    # 校验前先按同样规则改写，避免合法的 2^10 被误判。
-    check_source = normalized.replace("^", "**")
+    # 1) 双下划线：所有已知逃逸链都含 __（__globals__/__class__/__subclasses__ ...）
+    if "__" in normalized:
+        raise ValueError("double underscore is not allowed for security")
 
-    try:
-        tree = ast.parse(check_source, mode="eval")
-    except SyntaxError as error:
-        raise ValueError("invalid expression: %s" % error) from error
+    # 2) 危险关键字（用单词边界，避免误伤变量名里的字母）
+    for keyword in _DANGEROUS_KEYWORDS:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", normalized):
+            raise ValueError("keyword %r is not allowed for security" % keyword)
 
-    node_count = 0
-    for node in ast.walk(tree):
-        node_count += 1
-        if node_count > MAX_AST_NODES:
-            raise ValueError("expression too complex (limit %d nodes)" % MAX_AST_NODES)
-        if not isinstance(node, _ALLOWED_NODES):
+    # 3) 分号（多语句注入）
+    if ";" in normalized:
+        raise ValueError("semicolon is not allowed")
+
+    # 4) 属性访问：先把安全属性抹掉，再去掉数字字面量里的小数点
+    #    （round(-2.5) 的点是小数，不是属性访问）
+    cleaned = normalized
+    for attr in _SAFE_ATTRIBUTES:
+        cleaned = cleaned.replace("." + attr, "")
+    cleaned = re.sub(r"\d+\.\d+", "NUM", cleaned)  # 数字小数点 -> 占位
+    if "." in cleaned:
+        raise ValueError("attribute access is not allowed for security")
+
+    # 5) 下标访问：只允许 Matrix 用的纯数字 list（可嵌套 [[1,2],[3,4]]）
+    #    用 normalized（未被 NUM 替换的版本）做检查
+    no_lists = normalized
+    for attr in _SAFE_ATTRIBUTES:
+        no_lists = no_lists.replace("." + attr, "")
+    while True:
+        replaced = re.sub(r"\[[\d\s,]+\]", "", no_lists)  # 最内层数字 list
+        if replaced == no_lists:
+            break
+        no_lists = replaced
+    if "[" in no_lists or "]" in no_lists:
+        raise ValueError("subscript access is not allowed for security")
+
+    # 6) 幂塔：9^9^9 或 2^(3^4) —— 指数本身还是幂，结果会爆炸
+    if re.search(r"\d\s*\^\s*\(?\s*\d+\s*\^", normalized) or \
+       re.search(r"\^\s*\(\s*\d+\s*\^", normalized):
+        raise ValueError("power tower (a^b^c) is not allowed: it exhausts memory")
+
+    # 7) 指数上限：常量折叠后再比较（挡住 2^(1000*1000) 这类绕过）
+    for match in re.finditer(r"\^\s*(\([^()]*\)|\d+)", normalized):
+        exponent = match.group(1).strip()
+        value = _fold_constant(exponent)
+        if value is None:
+            continue
+        if isinstance(value, (int, float)) and abs(value) > MAX_EXPONENT:
             raise ValueError(
-                "disallowed syntax: %s (attribute access, subscript, lambda, "
-                "comprehension and similar constructs are blocked for security)"
-                % type(node).__name__
+                "exponent too large (limit %d); use N(...) for huge powers" % MAX_EXPONENT
             )
-        if isinstance(node, ast.Name):
-            if node.id.startswith("__") or node.id in _DANGEROUS_NAMES:
-                raise ValueError("blocked name: %s" % node.id)
-        if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name):
-                raise ValueError("only direct function calls are allowed")
-            if node.func.id not in _ALLOWED_CALLS:
-                raise ValueError("unknown function: %s" % node.func.id)
-        # 幂运算资源上限
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
-            exp = node.right
-            if isinstance(exp, ast.UnaryOp) and isinstance(exp.op, (ast.USub, ast.UAdd)):
-                exp = exp.operand
-            # 幂塔（如 9^9^9 -> 9**(9**9)）：指数本身还是幂，结果会爆炸
-            if isinstance(exp, ast.BinOp) and isinstance(exp.op, ast.Pow):
-                raise ValueError("power tower (a^b^c) is not allowed: it exhausts memory")
-            if isinstance(exp, ast.Constant) and isinstance(exp.value, (int, float)):
-                if abs(exp.value) > MAX_EXPONENT:
-                    raise ValueError(
-                        "exponent too large (limit %d); use N(...) for huge powers"
-                        % MAX_EXPONENT
-                    )
 
 
 def calculate(expression):
