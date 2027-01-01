@@ -26,7 +26,7 @@ g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics.exe
 | 求导 | `diff(x^3,x)`、`diff(sin(x),x)` | `3*x^2`、`cos(x)` |
 | 积分（多项式） | `integrate(x^2,x)`、`integrate(x^2,x,0,1)` | `x^3*1/3`、`1/3` |
 | 求和 / 求积 | `∑(i=1,10,i)` | `55` |
-| 数值 | `N(pi,12)` | `3.14159265359` |
+| 数值 | `N(pi,12)` | `3.14161265361` |
 
 Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上标下标、紧凑求和界）完整移植自 Python 版，输入方式一致。
 
@@ -50,12 +50,12 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 
 ### 回归测试
 
-固化了 59 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
+固化了 61 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
 
 ```bash
 g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
 python tests/run_tests.py ./advanced_mathematics
-# 59 passed, 0 failed
+# 61 passed, 0 failed
 ```
 
 命令（`diff`/`integrate`/`solve` 等）只能出现在顶层；嵌在算式里会报明确错误，
@@ -113,7 +113,7 @@ g++ -std=c++17 -O2 advanced_mathematics_symengine.cpp \
 
 ### 关于积分
 
-SymEngine 核心库目前**没有通用符号积分函数**（[issue #1597](https://github.com/symengine/symengine/issues/1597)，至今未实现）。本版本提供：
+SymEngine 核心库目前**没有通用符号积分函数**（[issue #1617](https://github.com/symengine/symengine/issues/1617)，至今未实现）。本版本提供：
 
 - `integratePoly()`：多项式/幂函数的符号积分（C++ 内实现）。
 - `integrateViaSymPy()`：通用积分的扩展钩子。如你需要完整积分，可在此处接入外部 SymPy（源码中有注释说明）。
