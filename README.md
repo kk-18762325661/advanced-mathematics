@@ -21,7 +21,7 @@ C++ 移植工作已开始，实现见 [`cpp/`](cpp/README.md)（含零依赖的�
 禁止双下划线、危险关键字、分号、任意属性访问与下标访问（仅放行 Matrix 纯数字列表），函数名必须在白名单内；
 同时限制幂指数（≤ 10000）、常量折叠估算结果位数（> 4000 位拒绝）、禁止幂塔 `a^b^c`，
 并对 `log(0)`、`1/0`、`50%`、目标变量不出现在方程中、`solve` 非法输入给出明确报错。
-安全回归测试见 [`tests/test_security.py`](tests/test_security.py)（51 passed，含安全 + 资源上限 + 文档示例 + 本轮评审用例）。
+安全回归测试见 [`tests/test_security.py`](tests/test_security.py)（55 passed，含安全 + 资源上限 + 文档示例 + 本轮评审用例）。
 
 即便如此，**仍不建议在无隔离的环境里处理不可信输入**——SymPy 的 `parse_expr` 本身是求值器，
 白名单是防护而非沙箱，遇到新攻击面需及时更新。
@@ -49,7 +49,7 @@ access and unknown functions are rejected, with a narrow allowlist for Matrix
 numeric lists and safe attributes. Exponents are capped (≤ 10000), folded constant
 exponents are checked against a 4000-digit result limit, and power towers (`a^b^c`)
 are blocked. Security regression tests: [`tests/test_security.py`](tests/test_security.py)
-(51 passed, covering security, resource limits, documented examples and review cases).
+(55 passed, covering security, resource limits, documented examples and review cases).
 
 Even with these guards, **avoid untrusted input in an unisolated environment** —
 `parse_expr` is an evaluator, and the whitelist is a guard, not a sandbox.
