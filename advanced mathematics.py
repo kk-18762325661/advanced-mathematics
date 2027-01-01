@@ -1,4 +1,5 @@
 import ast
+import math
 import re
 
 try:
@@ -137,6 +138,45 @@ def permutation_count(n, r):
     return sp.factorial(n) / sp.factorial(n - r)
 
 
+def safe_log(value, base=None):
+    """实数域对数：0 与负数无定义，避免 zoo / ⅈπ 被当成答案。"""
+    value = sp.sympify(value)
+    base = sp.E if base is None else sp.sympify(base)
+    if value.is_number:
+        if not value.is_real or value <= 0 or not base.is_real or base <= 0 or base == 1:
+            raise ValueError("log of non-positive or complex argument is undefined")
+    return sp.log(value) if base is sp.E else sp.log(value, base)
+
+
+def safe_inverse_trig(func):
+    """asin / acos 实数域参数必须在 [-1, 1]。"""
+    def wrapper(value):
+        value = sp.sympify(value)
+        if value.is_number and value.is_real and abs(value) > 1:
+            raise ValueError("%s argument out of range [-1, 1]" % func.__name__)
+        return func(value)
+    wrapper.__name__ = func.__name__
+    return wrapper
+
+
+def safe_solve(equation, *args, **kwargs):
+    """目标符号必须出现在方程中，否则不要返回误导性的空解集。"""
+    symbols_in_eq = set()
+    items = equation if isinstance(equation, (list, tuple, set)) else [equation]
+    for item in items:
+        symbols_in_eq |= getattr(item, "free_symbols", set())
+    targets = []
+    for arg in args:
+        if hasattr(arg, "free_symbols"):
+            targets.append(arg)
+        elif isinstance(arg, (list, tuple, set)):
+            targets.extend(x for x in arg if hasattr(x, "free_symbols"))
+    for target in targets:
+        if target not in symbols_in_eq:
+            raise ValueError("symbol %s does not appear in the equation" % target)
+    return sp.solve(equation, *args, **kwargs)
+
+
 SYMPY_NAMES = """
 Integer Float Rational Symbol symbols Function Wild
 E I pi oo zoo nan EulerGamma Catalan GoldenRatio TribonacciConstant S
@@ -168,10 +208,13 @@ LOCAL_DICT.update({
     "tau": 2 * sp.pi,
     "phi": sp.GoldenRatio,
     "inf": sp.oo,
-    "ln": sp.log,
-    "log": sp.log,
-    "log2": lambda value: sp.log(value, 2),
-    "log10": lambda value: sp.log(value, 10),
+    "ln": safe_log,
+    "log": safe_log,
+    "log2": lambda value: safe_log(value, 2),
+    "log10": lambda value: safe_log(value, 10),
+    "asin": safe_inverse_trig(sp.asin),
+    "acos": safe_inverse_trig(sp.acos),
+    "solve": safe_solve,
     "root": nth_root,
     "cbrt": lambda value: nth_root(value, 3),
     "round": symbolic_round,
@@ -589,12 +632,36 @@ def validate_expression(normalized):
     for attr in _SAFE_ATTRIBUTES:
         no_lists = no_lists.replace("." + attr, "")
     while True:
-        replaced = re.sub(r"\[[\d\s,]+\]", "", no_lists)  # 最内层数字 list
+        # 只剥离由数字/逗号组成的 list（含剥空后的 []），不要吞掉括号外的逗号
+        replaced = re.sub(
+            r"\[\s*(?:[\d\s]+(?:\s*,\s*[\d\s]+)*|[,\s]*)?\s*\]", "", no_lists
+        )
         if replaced == no_lists:
             break
         no_lists = replaced
     if "[" in no_lists or "]" in no_lists:
         raise ValueError("subscript access is not allowed for security")
+
+    # 5b) 函数白名单 + 字符串字面量：未知函数/字符串不能进入 parse_expr
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", normalized):
+        name = match.group(1)
+        safe_attr = (
+            match.start() > 0
+            and normalized[match.start() - 1] == "."
+            and name in _SAFE_ATTRIBUTES
+        )
+        if name not in LOCAL_DICT and not safe_attr:
+            raise ValueError("unsupported function: %s" % name)
+    for literal in re.findall(r"'([^']*)'|\"([^\"]*)\"", normalized):
+        text = literal[0] or literal[1]
+        if text not in ("+", "-"):  # 单侧极限方向 limit(..., x, 0, '+')
+            raise ValueError("string literals are not allowed")
+
+    # 5c) '%' 只支持二元取模（如 5 % 2），单独的 50% 给出明确错误
+    if "%" in normalized and re.search(
+        r"^\s*%|[(,+\-*/^]\s*%|%\s*(?:$|[),+\-*/^])", normalized
+    ):
+        raise ValueError("'%' is only supported as binary modulo, e.g. 5 % 2")
 
     # 6) 幂塔：9^9^9 或 2^(3^4) —— 指数本身还是幂，结果会爆炸
     if re.search(r"\d\s*\^\s*\(?\s*\d+\s*\^", normalized) or \
@@ -611,22 +678,41 @@ def validate_expression(normalized):
             raise ValueError(
                 "exponent too large (limit %d); use N(...) for huge powers" % MAX_EXPONENT
             )
+        # 指数未超限但结果位数过大时也要给自家文案，而非 CPython 4300 位异常
+        base_match = re.search(r"(\d+(?:\.\d+)?)\s*\^\s*" + re.escape(exponent) + r"(?![0-9])", normalized)
+        if base_match and isinstance(value, (int, float)) and value > 0:
+            base = float(base_match.group(1))
+            if base > 1 and value * math.log10(base) > 4000:
+                raise ValueError("result too large (over 4000 digits); use N(...) instead")
 
 
 def calculate(expression):
     normalized = normalize(expression)
     validate_expression(normalized)
-    return parse_expr(
+    result = parse_expr(
         normalized,
         local_dict=LOCAL_DICT.copy(),
         global_dict=GLOBAL_DICT.copy(),
         transformations=TRANSFORMATIONS,
         evaluate=True,
     )
+    if result is sp.zoo or result is sp.nan or (hasattr(result, "has") and result.has(sp.zoo)):
+        raise ValueError("division by zero")
+    return result
 
 
 def format_result(value):
-    return sp.pretty(value, use_unicode=True)
+    # 超大/超小浮点数按科学计数法输出有限有效位，避免上百位小数的假精度
+    if isinstance(value, sp.Float) and value.is_finite and (
+        abs(value) >= sp.Float("1e15") or (value != 0 and abs(value) < sp.Float("1e-12"))
+    ):
+        return "%.15g" % float(value) if abs(value) < sp.Float("1e308") else sp.N(value, 15).__str__()
+    try:
+        return sp.pretty(value, use_unicode=True)
+    except ValueError as error:
+        if "4300 digits" in str(error):
+            raise ValueError("result too large; use N(...) instead") from error
+        raise
 
 
 def main():
