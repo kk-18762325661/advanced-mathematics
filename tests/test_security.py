@@ -77,6 +77,11 @@ CASES = [
     ("50%", "'%' is only supported", True),
     ("globals()", "unsupported function", True),
     ("len('abc')", "unsupported function", True),
+    # --- 第三轮核对：solve 恒等式 / 常量矛盾语义两版一致 ---
+    ("solve(Eq(1,1),x)", "all real numbers (identity)", False),
+    ("solve(Eq(x,x),x)", "all real numbers (identity)", False),
+    ("solve(Eq(0,0),x)", "all real numbers (identity)", False),
+    ("solve(Eq(1,2),x)", "no solution", False),
 ]
 
 def run_case(expr):
