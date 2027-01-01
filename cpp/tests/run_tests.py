@@ -79,7 +79,9 @@ CASES = [
     ("asin(2)", "out of range"),
     ("acos(2)", "out of range"),
     ("solve(x^2=4,y)", "does not appear"),
-    ("solve(Eq(1,1),x)", "does not appear"),
+    ("solve(Eq(1,1),x)", "all real numbers"),
+    ("solve(Eq(0,0),x)", "all real numbers"),
+    ("solve(Eq(1,2),x)", "no solution"),
     ("50%", "'%' is only supported"),
 ]
 
