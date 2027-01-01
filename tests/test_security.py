@@ -62,6 +62,21 @@ CASES = [
     ("||x|-1|", "│", False),                 # 嵌套绝对值（pretty 用 │）
     ("round(-2.5)", "-3", False),             # 半数远离零（EXAMPLES）
     ("log(e) + log10(100)", "3", False),      # EXAMPLES
+    # --- 本轮评审：符号常数残差 / 定义域 / 两版一致性 / 误杀与非法字符 ---
+    ("sin(pi)", "0", False),
+    ("cos(pi)", "-1", False),
+    ("tan(pi)", "0", False),
+    ("log(0)", "undefined", True),
+    ("log(-1)", "undefined", True),
+    ("1/0", "division by zero", True),
+    ("1e308*10", "e+309", False),             # SymPy 精确浮点，不卡死
+    ("solve(x^2 = 4, y)", "does not appear", True),
+    ("Matrix([[1]])", "1", False),
+    ("Matrix([[1,2],[3,4]]) + Matrix([[1]])", "Matrix size mismatch", True),
+    ("10^10000", "result too large", True),
+    ("50%", "'%' is only supported", True),
+    ("globals()", "unsupported function", True),
+    ("len('abc')", "unsupported function", True),
 ]
 
 def run_case(expr):
