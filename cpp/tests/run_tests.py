@@ -65,8 +65,22 @@ CASES = [
     # 本轮：静默未求值 / 错误陈述 / 假精度
     ("2+diff(x^2,x)", "only allowed at top level"),
     ("integrate(x^2,x)+1", "only allowed at top level"),
-    ("solve(Eq(1,1),x)", "all real numbers"),
+    ("solve(Eq(x,x),x)", "all real numbers"),
     ("N(1/3,20)", "(approx)"),
+    # 本轮评审：大数溢出、符号常数残差、定义域、目标变量与非法字符
+    ("1e308*10", "out of range"),
+    ("1e308*1e308", "out of range"),
+    ("1e309", "out of range"),
+    ("sin(pi)", "0"),
+    ("cos(pi)", "-1"),
+    ("tan(pi)", "0"),
+    ("log(0)", "undefined"),
+    ("log(-1)", "undefined"),
+    ("asin(2)", "out of range"),
+    ("acos(2)", "out of range"),
+    ("solve(x^2=4,y)", "does not appear"),
+    ("solve(Eq(1,1),x)", "does not appear"),
+    ("50%", "'%' is only supported"),
 ]
 
 # 无歧义输出：这些模式绝不能出现在结果里
@@ -74,6 +88,12 @@ FORBIDDEN = {
     "x^(3/2)": ["x^3/2"],            # 会被读成 x³/2
     "diff(x^(1/2),x)": ["x^1/2*"],   # 会被读成 x/2
     "1/(x^2)": ["x^2^-1"],
+    "sin(pi)": ["1.2246"],
+    "tan(pi)": ["1.2246"],
+    "log(0)": ["log(0)"],            # 不得静默回显
+    "log(-1)": ["log(-1)"],
+    "asin(2)": ["asin(2)"],
+    "acos(2)": ["acos(2)"],
 }
 
 
