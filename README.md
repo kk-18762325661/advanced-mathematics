@@ -16,10 +16,12 @@ C++ 移植工作已开始，实现见 [`cpp/`](cpp/README.md)（含零依赖的�
 
 ⚠️ 由于代码含 AI 生成部分，作者不保证每一行都经过逐行审计。
 
-**安全加固（已实现）**：`calculate()` 在调用 `parse_expr` 前用 `ast` 做白名单校验，
-只放行算术表达式所需的语法节点（禁止属性访问 / 下标 / lambda 等），函数名必须在白名单内；
-同时限制幂指数（≤ 10000）、禁止幂塔 `a^b^c`、限制表达式复杂度，防止 `9^9^9` 之类耗尽资源。
-安全回归测试见 [`tests/test_security.py`](tests/test_security.py)（37 passed，含安全 + 资源上限 + 文档示例）。
+**安全加固（已实现）**：`calculate()` 在调用 `parse_expr` 前对 `normalize()` 后的 SymPy 中间语法做
+**字符级黑名单校验**（不套用 `ast` 白名单，否则 `5!`、`2x`、`Matrix([[..]])` 等官方示例会被误杀）：
+禁止双下划线、危险关键字、分号、任意属性访问与下标访问（仅放行 Matrix 纯数字列表），函数名必须在白名单内；
+同时限制幂指数（≤ 10000）、常量折叠估算结果位数（> 4000 位拒绝）、禁止幂塔 `a^b^c`，
+并对 `log(0)`、`1/0`、`50%`、目标变量不出现在方程中、`solve` 非法输入给出明确报错。
+安全回归测试见 [`tests/test_security.py`](tests/test_security.py)（51 passed，含安全 + 资源上限 + 文档示例 + 本轮评审用例）。
 
 即便如此，**仍不建议在无隔离的环境里处理不可信输入**——SymPy 的 `parse_expr` 本身是求值器，
 白名单是防护而非沙箱，遇到新攻击面需及时更新。
@@ -39,12 +41,15 @@ A C++ port is in progress under [`cpp/`](cpp/README.md) (a zero-dependency build
 
 ⚠️ Parts of the code are AI-generated and have not been line-by-line audited.
 
-**Security hardening (implemented)**: `calculate()` now validates the normalized
-input with an `ast` whitelist before calling `parse_expr` — attribute access,
-subscripting, lambdas etc. are rejected, and function names must be on an
-allowlist. Exponents are capped (≤ 10000), power towers (`a^b^c`) are blocked,
-and expression complexity is limited to prevent resource exhaustion (`9^9^9`).
-Security regression tests: [`tests/test_security.py`](tests/test_security.py) (37 passed, covering security, resource limits and documented examples).
+**Security hardening (implemented)**: `calculate()` validates the normalized
+SymPy syntax with **character-level blacklist checks** before calling `parse_expr`
+(an `ast` whitelist would reject documented syntax like `5!`, `2x`, `Matrix([[..]])`):
+double underscores, dangerous keywords, semicolons, arbitrary attribute/subscript
+access and unknown functions are rejected, with a narrow allowlist for Matrix
+numeric lists and safe attributes. Exponents are capped (≤ 10000), folded constant
+exponents are checked against a 4000-digit result limit, and power towers (`a^b^c`)
+are blocked. Security regression tests: [`tests/test_security.py`](tests/test_security.py)
+(51 passed, covering security, resource limits, documented examples and review cases).
 
 Even with these guards, **avoid untrusted input in an unisolated environment** —
 `parse_expr` is an evaluator, and the whitelist is a guard, not a sandbox.
