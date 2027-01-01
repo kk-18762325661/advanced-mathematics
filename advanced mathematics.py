@@ -159,18 +159,47 @@ def safe_inverse_trig(func):
     return wrapper
 
 
+SOLVE_IDENTITY = "all real numbers (identity)"
+SOLVE_NO_SOLUTION = "no solution"
+
+
 def safe_solve(equation, *args, **kwargs):
-    """目标符号必须出现在方程中，否则不要返回误导性的空解集。"""
-    symbols_in_eq = set()
+    """统一方程求解语义：先判恒等式/常量矛盾，再校验目标符号，最后求解。
+
+    与零依赖 C++ 版保持一致：
+      1. lhs - rhs 化简恒为 0 -> all real numbers (identity)
+      2. 为非零常量         -> no solution
+      3. 目标符号未出现      -> symbol ... does not appear in the equation
+      4. 其余交给 sp.solve
+    """
     items = equation if isinstance(equation, (list, tuple, set)) else [equation]
-    for item in items:
-        symbols_in_eq |= getattr(item, "free_symbols", set())
     targets = []
     for arg in args:
         if hasattr(arg, "free_symbols"):
             targets.append(arg)
         elif isinstance(arg, (list, tuple, set)):
             targets.extend(x for x in arg if hasattr(x, "free_symbols"))
+
+    if len(items) == 1:
+        # Eq(1,1)/Eq(x,x) 会被 SymPy 直接求值为 BooleanTrue/BooleanFalse
+        if items[0] is sp.S.true:
+            return SOLVE_IDENTITY
+        if items[0] is sp.S.false:
+            return SOLVE_NO_SOLUTION
+    if len(items) == 1 and isinstance(items[0], sp.Equality) and len(targets) == 1:
+        residual = sp.simplify(items[0].lhs - items[0].rhs)
+        target = targets[0]
+        if residual == 0:
+            return SOLVE_IDENTITY
+        if not residual.free_symbols:
+            return SOLVE_NO_SOLUTION
+        if target not in residual.free_symbols:
+            raise ValueError("symbol %s does not appear in the equation" % target)
+        return sp.solve(equation, *args, **kwargs)
+
+    symbols_in_eq = set()
+    for item in items:
+        symbols_in_eq |= getattr(item, "free_symbols", set())
     for target in targets:
         if target not in symbols_in_eq:
             raise ValueError("symbol %s does not appear in the equation" % target)
@@ -702,6 +731,8 @@ def calculate(expression):
 
 
 def format_result(value):
+    if isinstance(value, str):
+        return value  # solve 的恒等式 / 无解哨兵，与 C++ 版输出一致
     # 超大/超小浮点数按科学计数法输出有限有效位，避免上百位小数的假精度
     if isinstance(value, sp.Float) and value.is_finite and (
         abs(value) >= sp.Float("1e15") or (value != 0 and abs(value) < sp.Float("1e-12"))
