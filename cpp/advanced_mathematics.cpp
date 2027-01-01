@@ -709,8 +709,9 @@ static Token makeNumberToken(const std::string &raw) {
     }
     if (std::abs(exp10) > 400) throw std::runtime_error("number out of range");
     double dv = std::strtod(raw.c_str(), NULL);
+    // 仅正指数方向下溢到 0 才算上溢越界；负指数下溢（如 1e-400）按 0 处理
     if (!std::isfinite(dv) || std::fabs(dv) > 1e308
-        || (dv == 0.0 && mant.find_first_not_of("0.") != std::string::npos))
+        || (exp10 > 0 && dv == 0.0 && mant.find_first_not_of("0.") != std::string::npos))
         throw std::runtime_error("number out of range");
     Token tk; tk.t = Tok::Num; tk.isReal = false;
     size_t dot = mant.find('.');
@@ -985,18 +986,31 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             }
             if (f == "root" && (v.empty() || v.size() > 2))
                 throw std::runtime_error("root() expects 1 or 2 arguments, got " + std::to_string((int)v.size()));
-            // 含 pi / tau 的角度：消除 sin(pi)、tan(pi)、cos(pi) 的浮点残差
+            // 含 pi / tau 的角度：消除 sin(pi)、cos(pi) 的浮点残差
             bool symbolicAngle = !e->a.empty() && containsConst(e->a[0], "pi");
-            if (symbolicAngle && (f == "sin" || f == "cos" || f == "tan")) {
-                double r = (f == "sin") ? std::sin(x) : (f == "cos") ? std::cos(x) : std::tan(x);
+            if (symbolicAngle && (f == "sin" || f == "cos")) {
+                double r = (f == "sin") ? std::sin(x) : std::cos(x);
                 if (std::fabs(r) < 1e-12) return 0.0;
                 if (std::fabs(std::fabs(r) - 1.0) < 1e-12) return r < 0 ? -1.0 : 1.0;
                 return r;
             }
             if (f == "sin") return std::sin(x);
             if (f == "cos") return std::cos(x);
-            if (f == "tan") return std::tan(x);
-            if (f == "cot") return checkFinite(1.0 / std::tan(x), "cot");
+            if (f == "tan") {
+                if (std::fabs(std::cos(x)) < 1e-12)
+                    throw std::runtime_error("tan is undefined at odd multiples of pi/2");
+                double r = std::tan(x);
+                if (std::fabs(r) < 1e-12) return 0.0;
+                return r;
+            }
+            if (f == "cot") {
+                double s = std::sin(x);
+                if (std::fabs(s) < 1e-12)
+                    throw std::runtime_error("cot is undefined at multiples of pi");
+                double r = std::cos(x) / s;
+                if (std::fabs(r) < 1e-12) return 0.0;
+                return checkFinite(r, "cot");
+            }
             if (f == "sec") return checkFinite(1.0 / std::cos(x), "sec");
             if (f == "csc") return checkFinite(1.0 / std::sin(x), "csc");
             if (f == "asin" || f == "acos") {
@@ -1049,6 +1063,8 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
                 return std::fmod(x, v[1]);
             }
             if (f == "factorial" || f == "fac") {
+                if (x < 0 && x == std::floor(x))
+                    throw std::runtime_error("factorial is undefined for negative integers");
                 if (x < 0 || x > 20 || x != std::floor(x))
                     throw std::runtime_error("factorial requires an integer in [0, 20]");
                 double r = 1; for (int k = 2; k <= (int)x; ++k) r *= k; return r;
@@ -1523,27 +1539,35 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
         handled = true;
         return mkFun("solutions", {mkSym(os.str())});
     }
-    if (f == "summation" || f == "product") {
+    // 帮助文本里的 sum(i=lo,hi,expr) 是 summation(body,(var,lo,hi)) 的别名
+    std::string sf = f;
+    EP se = e;
+    if (f == "sum" && e->a.size() == 3 && e->a[0]->k == Kind::Fun && e->a[0]->name == "Eq"
+        && e->a[0]->a.size() == 2 && e->a[0]->a[0]->k == Kind::Sym) {
+        sf = "summation";
+        se = mkFun("summation", {e->a[2],
+            mkFun("tuple", {e->a[0]->a[0], e->a[0]->a[1], e->a[1]})});
+    }
+    if (sf == "summation" || sf == "product") {
         // summation(body, (var, lower, upper))
-        if (e->a.size() >= 2 && e->a[1]->k == Kind::Fun && e->a[1]->name == "tuple" && e->a[1]->a.size() == 3) {
-            std::string var = e->a[1]->a[0]->k == Kind::Sym ? e->a[1]->a[0]->name : "i";
+        if (se->a.size() >= 2 && se->a[1]->k == Kind::Fun && se->a[1]->name == "tuple" && se->a[1]->a.size() == 3) {
+            std::string var = se->a[1]->a[0]->k == Kind::Sym ? se->a[1]->a[0]->name : "i";
+            if (containsConst(se->a[1]->a[1], "oo") || containsConst(se->a[1]->a[2], "oo"))
+                throw std::runtime_error(std::string("not supported: infinite ") + sf + " (oo bound)");
             Rational lo, hi;
-            if (!evalRational(e->a[1]->a[1], lo) || !evalRational(e->a[1]->a[2], hi)) {
-                // 上下界含符号（如 oo），无法有限求和
-                handled = true;
-                return mkFun("unevaluated", {mkSym(exprToString(e))});
-            }
+            if (!evalRational(se->a[1]->a[1], lo) || !evalRational(se->a[1]->a[2], hi))
+                throw std::runtime_error(std::string("not supported: non-integer ") + sf + " bounds");
             if (!lo.isInteger() || !hi.isInteger() || hi.n - lo.n > 100000)
                 throw std::runtime_error("sum bounds must be finite integers (span <= 100000)");
-            Rational acc = (f == "product") ? Rational(1) : Rational(0);
+            Rational acc = (sf == "product") ? Rational(1) : Rational(0);
             for (long long k = lo.n; k <= hi.n; ++k) {
-                EP term = substitute(e->a[0], var, Rational(k));
+                EP term = substitute(se->a[0], var, Rational(k));
                 Rational val;
                 if (!evalRational(term, val)) {
                     double dv = evalDouble(term, std::map<std::string, double>());
                     val = Rational((long long)std::lround(dv * 1e6), 1000000LL);
                 }
-                acc = (f == "product") ? acc * val : acc + val;
+                acc = (sf == "product") ? acc * val : acc + val;
             }
             handled = true;
             return mkNum(acc);
@@ -1613,7 +1637,7 @@ static void rejectUnsupported(const EP &e, bool nested = false) {
         // 命令函数由 tryFunctionCommand 处理，不能在这里拦
         if (f == "solve" || f == "diff" || f == "derivative" || f == "D"
             || f == "integrate" || f == "integral" || f == "latex" || f == "N"
-            || f == "summation" || f == "product") {
+            || f == "summation" || f == "product" || f == "sum") {
             // 命令只在顶层求值；嵌在算式里不会算，必须明确报错（不能静默回显）
             if (nested)
                 throw std::runtime_error("command " + f + "() is only allowed at top level");
@@ -1679,7 +1703,7 @@ static void printResult(const EP &e) {
         double v = evalDouble(e, std::map<std::string, double>());
         checkFinite(v, "evaluation");
         std::ostringstream os;
-        os << std::setprecision(12) << v;
+        os << std::setprecision(15) << v;  // 与 Python 版/README 的 15 位有效数字一致
         std::cout << os.str() << std::endl;
         return;
     }
@@ -1705,6 +1729,8 @@ int main() {
         if (expr.empty()) continue;
         try {
             std::string normalized = normalize(expr);
+            if (normalized.find("Matrix(") != std::string::npos)
+                throw std::runtime_error("not supported: Matrix (see README Known Issues)");
             validatePercent(normalized);
             EP e = parseExpression(normalized);
             printResult(e);
