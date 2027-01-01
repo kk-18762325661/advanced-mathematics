@@ -1484,10 +1484,6 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
         if (e->a.size() >= 2 && e->a[0]->k == Kind::Fun && e->a[0]->name == "Eq" && e->a[0]->a.size() == 2
             && e->a[1]->k == Kind::Sym)
             var = e->a[1]->name;
-        std::set<std::string> eqVars;
-        collectVars(p, eqVars);
-        if (eqVars.find(var) == eqVars.end())
-            throw std::runtime_error("symbol " + var + " does not appear in the equation");
         std::vector<double> c = polyCoeffs(p, var, 3);  // c[k] = a_k (x^k 的系数)
         int deg = 0;
         for (int k = 3; k >= 0; --k) if (std::fabs(c[k]) > 1e-9) { deg = k; break; }
@@ -1502,9 +1498,16 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
             throw std::runtime_error("not supported: solve degree > 2 (only linear/quadratic are supported)");
         std::ostringstream os;
         if (deg == 0) {
-            // p(x) 恒为 0 -> 任意解；否则无解
-            if (std::fabs(c[0]) < 1e-9) os << "all real numbers (identity)";
-            else os << "no solution";
+            // 与 Python 版一致：先判恒等式，再判目标符号是否出现，最后判常量矛盾
+            if (std::fabs(c[0]) < 1e-9) {
+                os << "all real numbers (identity)";
+            } else {
+                std::set<std::string> allVars;
+                collectVars(p, allVars);
+                if (!allVars.empty() && allVars.find(var) == allVars.end())
+                    throw std::runtime_error("symbol " + var + " does not appear in the equation");
+                os << "no solution";
+            }
         } else if (deg == 1) {
             std::ostringstream s; s << std::setprecision(10) << (-c[0] / c[1]);
             os << s.str();
