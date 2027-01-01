@@ -13,8 +13,8 @@
 //      计算再把结果字符串 parse 回 SymEngine（可选，需本机装 SymPy）。
 //
 // 构建（需先安装 SymEngine，见同目录 README.md 的“SymEngine 版构建”一节）：
-//   g++ -std=c++11 -O2 advanced_mathematics_symengine.cpp \
-//       -I<symengine include> -L<symengine lib> -lsymengine -lgmpxx -lgmp \
+//   g++ -std=c++11 -O2 advanced_mathematics_symengine.cpp
+//       -I<symengine include> -L<symengine lib> -lsymengine -lgmpxx -lgmp
 //       -o advanced_mathematics_symengine
 // =============================================================================
 
