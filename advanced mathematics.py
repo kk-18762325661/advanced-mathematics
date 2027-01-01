@@ -502,6 +502,39 @@ def replace_sums_and_products(expression):
         expression = expression[:position] + replacement + expression[end:]
 
 
+def replace_sum_product_aliases(expression):
+    """支持帮助文本里的 sum(var=lo,hi,expr) / product(var=lo,hi,expr)，形状错误报自己的文案。"""
+    while True:
+        matches = list(re.finditer(r"(?<![A-Za-z0-9_])(sum|product)\s*\(", expression))
+        replaced = False
+        for match in reversed(matches):
+            func = match.group(1)
+            start = match.end() - 1
+            close = matching_parenthesis(expression, start)
+            args = split_top_level(expression[start + 1:close])
+            target = "summation" if func == "sum" else "product"
+            if len(args) == 3 and re.fullmatch(r"[A-Za-z_]\w*\s*=.*", args[0], re.S):
+                variable, lower = (part.strip() for part in args[0].split("=", 1))
+                body = args[2].strip()
+                if not body:
+                    raise ValueError(f"{func}() requires an expression to evaluate")
+                replacement = f"{target}({body},({variable},{lower.strip()},{args[1].strip()}))"
+                expression = expression[:match.start()] + replacement + expression[close + 1:]
+                replaced = True
+                break
+            # 标准形式 func(body,(var,lo,hi)) 放行
+            if len(args) == 2 and re.fullmatch(
+                r"\(\s*[A-Za-z_]\w*\s*,[^,()]+,[^()]+\)\s*", args[1], re.S
+            ):
+                continue
+            raise ValueError(
+                f"{func}() expects {func}(var=lo,hi,expr) or "
+                f"{func}(body,(var,lo,hi))"
+            )
+        if not replaced:
+            return expression
+
+
 def replace_integrals(expression):
     while "∫" in expression:
         position = expression.find("∫")
@@ -624,6 +657,7 @@ def normalize(expression):
     expression = convert_superscripts(expression)
     expression = convert_subscripts(expression)
     expression = replace_sums_and_products(expression)
+    expression = replace_sum_product_aliases(expression)
     expression = replace_integrals(expression)
     expression = replace_limits(expression)
     expression = replace_roots(expression)
@@ -780,7 +814,10 @@ def format_result(value):
     if isinstance(value, sp.Float) and value.is_finite and (
         abs(value) >= sp.Float("1e15") or (value != 0 and abs(value) < sp.Float("1e-12"))
     ):
-        return "%.15g" % float(value) if abs(value) < sp.Float("1e308") else sp.N(value, 15).__str__()
+        number = float(value)
+        if number == 0:
+            return "0"  # 不输出 -0
+        return "%.15g" % number if abs(value) < sp.Float("1e308") else sp.N(value, 15).__str__()
     try:
         return sp.pretty(value, use_unicode=True)
     except ValueError as error:
