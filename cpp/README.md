@@ -26,7 +26,7 @@ g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics.exe
 | 求导 | `diff(x^3,x)`、`diff(sin(x),x)` | `3*x^2`、`cos(x)` |
 | 积分（多项式） | `integrate(x^2,x)`、`integrate(x^2,x,0,1)` | `x^3*1/3`、`1/3` |
 | 求和 / 求积 | `∑(i=1,10,i)` | `55` |
-| 数值 | `N(pi,12)` | `3.14171265371` |
+| 数值 | `N(pi,12)` | `3.14186265386` |
 
 Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上标下标、紧凑求和界）完整移植自 Python 版，输入方式一致。
 
@@ -42,7 +42,7 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 - 幂运算遵循数学约定：`-2^2` = -4（与 Python/SymPy 一致），需要 `(-2)^2` 才得 4。
 - 符号化简很有限（常数折叠、合并 `*1`/`+0`），`x + x`、`2*x + 3*x`、`sin²+cos²` 这类合并/恒等式**未实现**。
 - 矩阵、集合、不等式求解集、复数运算未实现。
-- 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）；`20!` 可精确，超过 20 的阶乘报 `too large`。
+- 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）；阶乘仅支持整数 0–20（`20!` 可精确，超过 20 报 `too large`）。本版**不提供 `gamma()`**，因此 `0.5!`、`(-0.5)!`、`gamma(...)` 均不支持；Python 版的 gamma 扩展属于 SymPy 任意精度定位差异，不是功能对等。
 - 数字字面量先做范围检查（|x| > 1e308 报 `number out of range`），乘/幂运算溢出也明确报错而不卡死（如 `1e308*10`）；浮点结果最多 15 位有效数字。
 - 定义域与符号常数：`sin(pi)`/`tan(pi)` → `0`，`cos(pi)` → `-1`（消除浮点残差）；`log(0)`、`log(-1)`、`asin(2)`、`acos(2)` 明确报错，不再回显原式。
 - `solve` 的目标变量必须出现在方程中（如 `solve(x^2=4,y)` 报 `symbol y does not appear in the equation`）；`%` 仅支持二元取模，`50%` 给出明确错误。
@@ -50,12 +50,12 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 
 ### 回归测试
 
-固化了 71 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
+固化了 86 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
 
 ```bash
 g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
 python tests/run_tests.py ./advanced_mathematics
-# 71 passed, 0 failed
+# 86 passed, 0 failed
 ```
 
 命令（`diff`/`integrate`/`solve` 等）只能出现在顶层；嵌在算式里会报明确错误，
@@ -113,7 +113,7 @@ g++ -std=c++17 -O2 advanced_mathematics_symengine.cpp \
 
 ### 关于积分
 
-SymEngine 核心库目前**没有通用符号积分函数**（[issue #1717](https://github.com/symengine/symengine/issues/1717)，至今未实现）。本版本提供：
+SymEngine 核心库目前**没有通用符号积分函数**（[issue #1867](https://github.com/symengine/symengine/issues/1867)，至今未实现）。本版本提供：
 
 - `integratePoly()`：多项式/幂函数的符号积分（C++ 内实现）。
 - `integrateViaSymPy()`：通用积分的扩展钩子。如你需要完整积分，可在此处接入外部 SymPy（源码中有注释说明）。
