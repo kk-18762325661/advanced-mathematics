@@ -84,6 +84,18 @@ CASES = [
     ("solve(Eq(x,x),x)", "all real numbers (identity)", False),
     ("solve(Eq(0,0),x)", "all real numbers (identity)", False),
     ("solve(Eq(1,2),x)", "no solution", False),
+    # --- 第六轮评审：abs 别名、三角极点定义域、NaN 文案、下溢与专属错误 ---
+    ("abs(-5)", "5", False),
+    ("abs(-1e309)", "number out of range", True),
+    ("tan(pi/2)", "tan is undefined", True),
+    ("tan(3*pi/2)", "tan is undefined", True),
+    ("cot(pi/2)", "0", False),
+    ("cot(pi)", "cot is undefined", True),
+    ("1e-400", "0", False),
+    ("oo-oo", "undefined (NaN)", True),
+    ("(-1)!", "factorial is undefined for negative integers", True),
+    ("gamma(-1)", "gamma is undefined at non-positive integers", True),
+    ("gamma(0)", "gamma is undefined at non-positive integers", True),
 ]
 
 def run_case(expr):
