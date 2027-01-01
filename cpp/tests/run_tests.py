@@ -83,6 +83,17 @@ CASES = [
     ("solve(Eq(0,0),x)", "all real numbers"),
     ("solve(Eq(1,2),x)", "no solution"),
     ("50%", "'%' is only supported"),
+    # 第六轮评审：帮助与实现一致、三角极点、下溢、精度与明确不支持
+    ("sum(i=1,10,i)", "55"),
+    ("tan(pi/2)", "tan is undefined"),
+    ("tan(3*pi/2)", "tan is undefined"),
+    ("cot(pi/2)", "0"),
+    ("cot(pi)", "cot is undefined"),
+    ("1e-400", "0"),
+    ("1e-310", "9.99999999999997e-311"),
+    ("summation(1/i^2,(i,1,oo))", "not supported: infinite summation"),
+    ("Matrix([[1]])", "not supported: Matrix"),
+    ("(-1)!", "factorial is undefined for negative integers"),
 ]
 
 # 无歧义输出：这些模式绝不能出现在结果里
@@ -96,6 +107,8 @@ FORBIDDEN = {
     "log(-1)": ["log(-1)"],
     "asin(2)": ["asin(2)"],
     "acos(2)": ["acos(2)"],
+    "tan(pi/2)": ["1.63312", "e+016"],
+    "cot(pi/2)": ["6.12323", "e-017"],
 }
 
 
