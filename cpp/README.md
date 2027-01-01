@@ -43,20 +43,23 @@ Unicode 归一化管线（`√ ∛ ∜ ⁿ ₙ ∑ ∏ ∫ ° ≤ ≠ ∞`、上
 - 符号化简很有限（常数折叠、合并 `*1`/`+0`），`x + x`、`2*x + 3*x`、`sin²+cos²` 这类合并/恒等式**未实现**。
 - 矩阵、集合、不等式求解集、复数运算未实现。
 - 有理数用 `long long` 分子分母，超出 64 位会明确报 `integer overflow`（不再静默输出错误值）；`20!` 可精确，超过 20 的阶乘报 `too large`。
+- 数字字面量先做范围检查（|x| > 1e308 报 `number out of range`），乘/幂运算溢出也明确报错而不卡死（如 `1e308*10`）；浮点结果最多 15 位有效数字。
+- 定义域与符号常数：`sin(pi)`/`tan(pi)` → `0`，`cos(pi)` → `-1`（消除浮点残差）；`log(0)`、`log(-1)`、`asin(2)`、`acos(2)` 明确报错，不再回显原式。
+- `solve` 的目标变量必须出现在方程中（如 `solve(x^2=4,y)` 报 `symbol y does not appear in the equation`）；`%` 仅支持二元取模，`50%` 给出明确错误。
 - **输出无歧义**：有理指数一定加括号（`x^(3/2)` 而非 `x^3/2`）；`1/(x^2)` 打印为 `(x^2)^-1`。这是硬性要求，测试里有断言。
 
 ### 回归测试
 
-固化了 46 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
+固化了 59 条「输入 → 期望输出」用例（含所有已修 bug），并禁止歧义输出模式：
 
 ```bash
 g++ -std=c++11 -O2 advanced_mathematics.cpp -o advanced_mathematics
 python tests/run_tests.py ./advanced_mathematics
-# 46 passed, 0 failed
+# 59 passed, 0 failed
 ```
 
 命令（`diff`/`integrate`/`solve` 等）只能出现在顶层；嵌在算式里会报明确错误，
-不会静默回显。`solve(Eq(1,1),x)` 返回 `all real numbers (identity)`。
+不会静默回显。`solve(Eq(x,x),x)` 返回 `all real numbers (identity)`。
 `N(...)` 超过 15 位有效数字会标注 `(approx)`。
 
 ## 二、SymEngine 版 `advanced_mathematics_symengine.cpp`（完整功能路线）
