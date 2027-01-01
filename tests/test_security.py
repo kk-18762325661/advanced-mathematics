@@ -96,6 +96,14 @@ CASES = [
     ("(-1)!", "factorial is undefined for negative integers", True),
     ("gamma(-1)", "gamma is undefined at non-positive integers", True),
     ("gamma(0)", "gamma is undefined at non-positive integers", True),
+    # 第七轮评审：sum/product 别名、无 -0、oo 语义
+    ("sum(i=1,10,i)", "55", False),
+    ("sum(i=1,10,i^2)", "385", False),
+    ("product(i=1,5,i)", "120", False),
+    ("sum(1,i=1,10)", "sum() expects", True),
+    ("-1e-400", "0", False),
+    ("oo+1", "∞", False),
+    ("oo*0", "undefined (NaN)", True),
 ]
 
 def run_case(expr):
