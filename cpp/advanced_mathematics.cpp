@@ -282,6 +282,8 @@ static std::string convertSubscripts(const std::string &expr) {
 }
 
 static bool isIdentifierCharAt(const std::string &s, size_t i, size_t &len) {
+    len = 0;
+    if (i >= s.size()) return false;
     unsigned char c = (unsigned char)s[i];
     if (std::isalpha(c) || c == '_' || c >= 0x80) {
         // UTF-8 多字节字符整体作为一个字符
@@ -322,7 +324,7 @@ static std::string replaceRoots(const std::string &input) {
                 if (!isIdentifierCharAt(expr, i, len)) throw std::runtime_error("Cannot determine the operand of root");
                 i += len;
                 while (i < expr.size() && isWordChar((unsigned char)expr[i])) {
-                    size_t l; isIdentifierCharAt(expr, i, l); i += l;
+                    size_t l; if (!isIdentifierCharAt(expr, i, l)) break; i += l;
                 }
                 if (i < expr.size() && expr[i] == '(') i = matchingParenthesis(expr, i) + 1;
             }
@@ -635,19 +637,29 @@ static std::string normalize(std::string expr) {
 // =============================================================================
 // 第二部分：表达式 AST
 // =============================================================================
-enum class Kind { Num, Sym, Const, Add, Mul, Pow, Fun };
+enum class Kind { Num, Real, Sym, Const, Add, Mul, Pow, Fun };
 struct Expr;
 typedef std::shared_ptr<const Expr> EP;
 
 struct Expr {
     Kind k;
     Rational num;
+    double real;
     std::string name;
     std::vector<EP> a;
+    Expr() : k(Kind::Num), num(), real(0) {}
 };
 
 static EP makeExpr(Kind k) { std::shared_ptr<Expr> e(new Expr()); e->k = k; return e; }
 static EP mkNum(const Rational &r) { EP e = makeExpr(Kind::Num); std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e); p->num = r; return e; }
+static EP mkReal(double v) {
+    if (!std::isfinite(v) || std::fabs(v) > 1e308)
+        throw std::runtime_error("number out of range");
+    EP e = makeExpr(Kind::Real);
+    std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e);
+    p->real = v;
+    return e;
+}
 static EP mkInt(long long n) { return mkNum(Rational(n)); }
 static EP mkSym(const std::string &name) { EP e = makeExpr(Kind::Sym); std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e); p->name = name; return e; }
 static EP mkConst(const std::string &name) { EP e = makeExpr(Kind::Const); std::shared_ptr<Expr> p = std::const_pointer_cast<Expr>(e); p->name = name; return e; }
@@ -657,6 +669,7 @@ static EP mkPow(const EP &b, const EP &e) { std::vector<EP> v; v.push_back(b); v
 static bool sameExpr(const EP &a, const EP &b) {
     if (a->k != b->k) return false;
     if (a->k == Kind::Num) return a->num.n == b->num.n && a->num.d == b->num.d;
+    if (a->k == Kind::Real) return a->real == b->real;
     if (a->k == Kind::Sym || a->k == Kind::Const || a->k == Kind::Fun) return a->name == b->name;
     if (a->a.size() != b->a.size()) return false;
     for (size_t i = 0; i < a->a.size(); ++i) if (!sameExpr(a->a[i], b->a[i])) return false;
@@ -667,7 +680,60 @@ static bool sameExpr(const EP &a, const EP &b) {
 // 解析器（递归下降）
 // -----------------------------------------------------------------------------
 enum class Tok { Num, Id, Op, LParen, RParen, Comma, End };
-struct Token { Tok t; std::string s; Rational num; };
+struct Token {
+    Tok t;
+    std::string s;
+    Rational num;
+    bool isReal;
+    double real;
+    Token() : t(Tok::End), num(), isReal(false), real(0) {}
+};
+
+// 数字字面量统一走范围检查：超出 double 可表示范围直接报错，
+// 不能用 atoll/strtod 的静默溢出结果参与后续乘幂运算。
+static Token makeNumberToken(const std::string &raw) {
+    size_t epos = raw.find_first_of("eE");
+    std::string mant = (epos == std::string::npos) ? raw : raw.substr(0, epos);
+    int exp10 = 0;
+    if (epos != std::string::npos) {
+        std::string es = raw.substr(epos + 1);
+        int sign = 1; size_t k = 0;
+        if (k < es.size() && (es[k] == '+' || es[k] == '-')) {
+            if (es[k] == '-') sign = -1;
+            ++k;
+        }
+        for (; k < es.size(); ++k) {
+            if (exp10 < 100000) exp10 = exp10 * 10 + (es[k] - '0');
+        }
+        exp10 *= sign;
+    }
+    if (std::abs(exp10) > 400) throw std::runtime_error("number out of range");
+    double dv = std::strtod(raw.c_str(), NULL);
+    if (!std::isfinite(dv) || std::fabs(dv) > 1e308
+        || (dv == 0.0 && mant.find_first_not_of("0.") != std::string::npos))
+        throw std::runtime_error("number out of range");
+    Token tk; tk.t = Tok::Num; tk.isReal = false;
+    size_t dot = mant.find('.');
+    if (epos == std::string::npos && dot == std::string::npos && mant.size() <= 18) {
+        tk.num = Rational(std::atoll(mant.c_str()), 1);
+        return tk;
+    }
+    if (epos == std::string::npos && dot != std::string::npos) {
+        std::string frac = mant.substr(dot + 1);
+        std::string digits = mant.substr(0, dot) + frac;
+        long long den = 1;
+        for (size_t k = 0; k < frac.size(); ++k) {
+            if (den > LLONG_MAX / 10) { den = 0; break; }
+            den *= 10;
+        }
+        if (den > 0 && digits.size() <= 18) {
+            tk.num = Rational(std::atoll(digits.c_str()), den);
+            return tk;
+        }
+    }
+    tk.isReal = true; tk.real = dv;
+    return tk;
+}
 
 class Lexer {
 public:
@@ -680,24 +746,24 @@ public:
             if (std::isdigit(c) || (c == '.' && i + 1 < s.size() && std::isdigit((unsigned char)s[i + 1]))) {
                 size_t b = i;
                 while (i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == '.')) ++i;
+                if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+                    size_t j = i + 1;
+                    if (j < s.size() && (s[j] == '+' || s[j] == '-')) ++j;
+                    if (j < s.size() && std::isdigit((unsigned char)s[j])) {
+                        while (j < s.size() && std::isdigit((unsigned char)s[j])) ++j;
+                        i = j;
+                    }
+                }
                 std::string num = s.substr(b, i - b);
                 if (std::count(num.begin(), num.end(), '.') > 1) throw std::runtime_error("Invalid number: " + num);
-                long long den = 1;
-                size_t dot = num.find('.');
-                if (dot != std::string::npos) {
-                    std::string frac = num.substr(dot + 1);
-                    for (size_t k = 0; k < frac.size(); ++k) den *= 10;
-                    num = num.substr(0, dot) + frac;
-                    if (num.empty()) num = "0";
-                }
-                Token tk; tk.t = Tok::Num; tk.num = Rational(std::atoll(num.c_str()), den); out.push_back(tk);
+                out.push_back(makeNumberToken(num));
                 continue;
             }
             size_t len;
             if (isIdentifierCharAt(s, i, len)) {
                 size_t b = i; i += len;
                 while (i < s.size() && isWordChar((unsigned char)s[i])) {
-                    size_t l; isIdentifierCharAt(s, i, l); i += l;
+                    size_t l; if (!isIdentifierCharAt(s, i, l)) break; i += l;
                 }
                 Token tk; tk.t = Tok::Id; tk.s = s.substr(b, i - b); out.push_back(tk); continue;
             }
@@ -726,7 +792,8 @@ public:
     explicit Parser(const std::vector<Token> &ts) : t(ts), p(0) {}
     EP parse() {
         EP e = parseExpr();
-        if (peek().t != Tok::End) throw std::runtime_error("Unexpected token: " + peek().s);
+        if (peek().t != Tok::End)
+            throw std::runtime_error("Unexpected token: " + (peek().s.empty() ? "<end of expression>" : peek().s));
         return e;
     }
 private:
@@ -789,7 +856,7 @@ private:
     }
     EP parseAtom() {
         Token tk = take();
-        if (tk.t == Tok::Num) return mkNum(tk.num);
+        if (tk.t == Tok::Num) return tk.isReal ? mkReal(tk.real) : mkNum(tk.num);
         if (tk.t == Tok::Id) {
             if (peek().t == Tok::LParen) {
                 take();
@@ -821,7 +888,7 @@ private:
             if (args.size() == 1) return args[0];
             return mkFun("tuple", args);  // 元组 (a,b,c)
         }
-        throw std::runtime_error("Unexpected token: " + tk.s);
+        throw std::runtime_error("Unexpected token: " + (tk.s.empty() ? "<end of expression>" : tk.s));
     }
     std::vector<Token> t; size_t p;
 };
@@ -850,6 +917,20 @@ static double constValue(const EP &e, bool &ok) {
     ok = false; return 0;
 }
 
+// 判断表达式里是否含有某个符号常数（pi / e 等）
+static bool containsConst(const EP &e, const std::string &name) {
+    if (e->k == Kind::Const && e->name == name) return true;
+    for (size_t i = 0; i < e->a.size(); ++i)
+        if (containsConst(e->a[i], name)) return true;
+    return false;
+}
+
+static double checkFinite(double v, const char *context) {
+    if (!std::isfinite(v))
+        throw std::runtime_error(std::string("number out of range (") + context + " overflow)");
+    return v;
+}
+
 // 数值求值（含符号时给出默认值 1 用于近似；精确结果走符号路径）
 static double evalDouble(const EP &e, const std::map<std::string, double> &vars) {
     bool ok;
@@ -857,14 +938,36 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
     if (ok) return cv;
     switch (e->k) {
         case Kind::Num: return e->num.toDouble();
+        case Kind::Real: return checkFinite(e->real, "literal");
         case Kind::Sym: {
             std::map<std::string, double>::const_iterator it = vars.find(e->name);
-            return it == vars.end() ? 1.0 : it->second;
+            return it == vars.end() ? 1.0 : checkFinite(it->second, "substitution");
         }
         case Kind::Const: return 0;
-        case Kind::Add: { double s = 0; for (size_t i = 0; i < e->a.size(); ++i) s += evalDouble(e->a[i], vars); return s; }
-        case Kind::Mul: { double s = 1; for (size_t i = 0; i < e->a.size(); ++i) s *= evalDouble(e->a[i], vars); return s; }
-        case Kind::Pow: return std::pow(evalDouble(e->a[0], vars), evalDouble(e->a[1], vars));
+        case Kind::Add: {
+            double s = 0;
+            for (size_t i = 0; i < e->a.size(); ++i) {
+                s += evalDouble(e->a[i], vars);
+                checkFinite(s, "addition");
+            }
+            return s;
+        }
+        case Kind::Mul: {
+            double s = 1;
+            bool hasZero = false;
+            for (size_t i = 0; i < e->a.size(); ++i) {
+                double f = evalDouble(e->a[i], vars);
+                if (f == 0.0) { hasZero = true; continue; }
+                s *= f;
+                checkFinite(s, "multiplication");
+            }
+            return hasZero ? 0.0 : s;
+        }
+        case Kind::Pow: {
+            double b = evalDouble(e->a[0], vars), p = evalDouble(e->a[1], vars);
+            if (b == 0.0 && p < 0) throw std::runtime_error("division by zero");
+            return checkFinite(std::pow(b, p), "power");
+        }
         case Kind::Fun: {
             std::vector<double> v;
             for (size_t i = 0; i < e->a.size(); ++i) v.push_back(evalDouble(e->a[i], vars));
@@ -882,23 +985,48 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             }
             if (f == "root" && (v.empty() || v.size() > 2))
                 throw std::runtime_error("root() expects 1 or 2 arguments, got " + std::to_string((int)v.size()));
+            // 含 pi / tau 的角度：消除 sin(pi)、tan(pi)、cos(pi) 的浮点残差
+            bool symbolicAngle = !e->a.empty() && containsConst(e->a[0], "pi");
+            if (symbolicAngle && (f == "sin" || f == "cos" || f == "tan")) {
+                double r = (f == "sin") ? std::sin(x) : (f == "cos") ? std::cos(x) : std::tan(x);
+                if (std::fabs(r) < 1e-12) return 0.0;
+                if (std::fabs(std::fabs(r) - 1.0) < 1e-12) return r < 0 ? -1.0 : 1.0;
+                return r;
+            }
             if (f == "sin") return std::sin(x);
             if (f == "cos") return std::cos(x);
             if (f == "tan") return std::tan(x);
-            if (f == "cot") return 1.0 / std::tan(x);
-            if (f == "sec") return 1.0 / std::cos(x);
-            if (f == "csc") return 1.0 / std::sin(x);
-            if (f == "asin") return std::asin(x);
-            if (f == "acos") return std::acos(x);
+            if (f == "cot") return checkFinite(1.0 / std::tan(x), "cot");
+            if (f == "sec") return checkFinite(1.0 / std::cos(x), "sec");
+            if (f == "csc") return checkFinite(1.0 / std::sin(x), "csc");
+            if (f == "asin" || f == "acos") {
+                if (x < -1.0 || x > 1.0)
+                    throw std::runtime_error(f + " argument out of range [-1, 1]");
+                return (f == "asin") ? std::asin(x) : std::acos(x);
+            }
             if (f == "atan") return std::atan(x);
             if (f == "atan2") return std::atan2(x, v.size() > 1 ? v[1] : 1);
-            if (f == "sinh") return std::sinh(x);
-            if (f == "cosh") return std::cosh(x);
+            if (f == "sinh") return checkFinite(std::sinh(x), "sinh");
+            if (f == "cosh") return checkFinite(std::cosh(x), "cosh");
             if (f == "tanh") return std::tanh(x);
-            if (f == "exp") return std::exp(x);
-            if (f == "log" || f == "ln") return v.size() > 1 ? std::log(x) / std::log(v[1]) : std::log(x);
-            if (f == "log2") return std::log(x) / std::log(2.0);
-            if (f == "log10") return std::log10(x);
+            if (f == "exp") return checkFinite(std::exp(x), "exp");
+            if (f == "log" || f == "ln") {
+                if (x <= 0) throw std::runtime_error("log of non-positive argument is undefined");
+                if (v.size() > 1) {
+                    if (v[1] <= 0 || v[1] == 1)
+                        throw std::runtime_error("log base must be positive and not 1");
+                    return std::log(x) / std::log(v[1]);
+                }
+                return std::log(x);
+            }
+            if (f == "log2") {
+                if (x <= 0) throw std::runtime_error("log of non-positive argument is undefined");
+                return std::log(x) / std::log(2.0);
+            }
+            if (f == "log10") {
+                if (x <= 0) throw std::runtime_error("log of non-positive argument is undefined");
+                return std::log10(x);
+            }
             if (f == "sqrt") {
                 if (x < 0) throw std::runtime_error("sqrt of negative number (use I for imaginary unit)");
                 return std::sqrt(x);
@@ -906,27 +1034,43 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
             if (f == "cbrt") return x < 0 ? -std::pow(-x, 1.0 / 3.0) : std::pow(x, 1.0 / 3.0);
             if (f == "root") {
                 double deg = v.size() > 1 ? v[1] : 2;
+                if (deg == 0) throw std::runtime_error("root degree cannot be 0");
                 if (x < 0 && std::fmod(deg, 2.0) == 0)
                     throw std::runtime_error("even root of negative number (use I for imaginary unit)");
-                return std::pow(x, 1.0 / deg);
+                return checkFinite(std::pow(x, 1.0 / deg), "root");
             }
-            if (f == "Abs" || f == "abs") return std::fabs(x);
+            if (f == "Abs" || f == "abs") return checkFinite(std::fabs(x), "Abs");
             if (f == "sign") return x > 0 ? 1 : (x < 0 ? -1 : 0);
-            if (f == "floor") return std::floor(x);
-            if (f == "ceiling") return std::ceil(x);
+            if (f == "floor") return checkFinite(std::floor(x), "floor");
+            if (f == "ceiling") return checkFinite(std::ceil(x), "ceiling");
             if (f == "mod") {
                 if (v.size() != 2) throw std::runtime_error("mod() expects 2 arguments");
                 if (v[1] == 0) throw std::runtime_error("modulo by zero");
                 return std::fmod(x, v[1]);
             }
-            if (f == "factorial" || f == "fac") { double r = 1; for (int k = 2; k <= (int)x; ++k) r *= k; return r; }
-            if (f == "factorial2" || f == "dfac") { double r = 1; for (int k = (int)x; k > 1; k -= 2) r *= k; return r; }
-            if (f == "deg") return x * 3.14159265358979323846 / 180.0;
+            if (f == "factorial" || f == "fac") {
+                if (x < 0 || x > 20 || x != std::floor(x))
+                    throw std::runtime_error("factorial requires an integer in [0, 20]");
+                double r = 1; for (int k = 2; k <= (int)x; ++k) r *= k; return r;
+            }
+            if (f == "factorial2" || f == "dfac") {
+                if (x < 0 || x > 30 || x != std::floor(x))
+                    throw std::runtime_error("double factorial requires an integer in [0, 30]");
+                double r = 1; for (int k = (int)x; k > 1; k -= 2) r *= k; return r;
+            }
+            if (f == "deg") return checkFinite(x * 3.14159265358979323846 / 180.0, "deg");
             if (f == "Min") { double r = x; for (size_t i = 1; i < v.size(); ++i) r = std::min(r, v[i]); return r; }
             if (f == "Max") { double r = x; for (size_t i = 1; i < v.size(); ++i) r = std::max(r, v[i]); return r; }
-            if (f == "mul") { double r = 1; for (size_t i = 0; i < v.size(); ++i) r *= v[i]; return r; }
+            if (f == "mul") {
+                double r = 1;
+                for (size_t i = 0; i < v.size(); ++i) {
+                    r *= v[i];
+                    checkFinite(r, "multiplication");
+                }
+                return r;
+            }
             if (f == " GoldenRatio") return 1.61803398874989484820;
-            return x;
+            throw std::runtime_error("undefined function: " + f + "(...)");
         }
     }
     return 0;
@@ -935,7 +1079,7 @@ static double evalDouble(const EP &e, const std::map<std::string, double> &vars)
 // 精确有理数求值（纯有理表达式）
 static bool evalRational(const EP &e, Rational &out) {
     if (e->k == Kind::Num) { out = e->num; return true; }
-    if (e->k == Kind::Const) return false;  // pi/e/I 等不是有理数
+    if (e->k == Kind::Const || e->k == Kind::Real) return false;  // 符号常数 / 浮点不是有理数
     // 只有 Fun 节点里的可精确求值函数才尝试（由 evalExactFunction 处理，避免循环）
     if (e->k == Kind::Fun) return false;
     if (e->k == Kind::Add) {
@@ -1037,7 +1181,7 @@ static EP diffFun(const std::string &f, const EP &arg, const std::string &var) {
 }
 
 static EP diffExpr(const EP &e, const std::string &var) {
-    if (e->k == Kind::Num || e->k == Kind::Const) return mkInt(0);
+    if (e->k == Kind::Num || e->k == Kind::Real || e->k == Kind::Const) return mkInt(0);
     if (e->k == Kind::Sym) return e->name == var ? mkInt(1) : mkInt(0);
     if (e->k == Kind::Add) {
         std::vector<EP> args;
@@ -1055,6 +1199,8 @@ static EP diffExpr(const EP &e, const std::string &var) {
     }
     if (e->k == Kind::Pow) {
         EP b = e->a[0], x = e->a[1];
+        // b^0 恒为 1（含 b 为变量时），导数为 0；避免生成多余的 x^-1 分支
+        if (x->k == Kind::Num && x->num.n == 0 && x->num.d == 1) return mkInt(0);
         if (x->k == Kind::Num) {
             // d(b^n) = n*b^(n-1)*b'，指数保留有理数（不能只取分子）
             Rational newExp = x->num - Rational(1);
@@ -1082,7 +1228,7 @@ static EP diffExpr(const EP &e, const std::string &var) {
 
 // 多项式积分（仅 b 为 x 的幂、且 x 与变量匹配时）
 static EP integrateExpr(const EP &e, const std::string &var) {
-    if (e->k == Kind::Num || e->k == Kind::Const) {
+    if (e->k == Kind::Num || e->k == Kind::Real || e->k == Kind::Const) {
         // ∫ c dx = c*x
         return mkNary(Kind::Mul, {e, mkSym(var)});
     }
@@ -1130,6 +1276,10 @@ static std::string exprToString(const EP &e, int parentPrec = 0) {
     int prec = precedence(e);
     std::string s;
     if (e->k == Kind::Num) s = e->num.str();
+    else if (e->k == Kind::Real) {
+        if (!std::isfinite(e->real)) throw std::runtime_error("number out of range");
+        std::ostringstream os; os << std::setprecision(15) << e->real; s = os.str();
+    }
     else if (e->k == Kind::Sym) s = e->name;
     else if (e->k == Kind::Const) s = e->name;
     else if (e->k == Kind::Add || e->k == Kind::Mul) {
@@ -1183,7 +1333,7 @@ static void collectVars(const EP &e, std::set<std::string> &out) {
 // 在变量 var 处数值代入
 static EP substitute(const EP &e, const std::string &var, const Rational &value) {
     if (e->k == Kind::Sym && e->name == var) return mkNum(value);
-    if (e->k == Kind::Num || e->k == Kind::Const) return e;
+    if (e->k == Kind::Num || e->k == Kind::Real || e->k == Kind::Const) return e;
     std::vector<EP> args;
     for (size_t i = 0; i < e->a.size(); ++i) args.push_back(substitute(e->a[i], var, value));
     if (e->k == Kind::Fun) return mkFun(e->name, args);
@@ -1334,6 +1484,10 @@ static EP tryFunctionCommand(const EP &e, bool &handled) {
         if (e->a.size() >= 2 && e->a[0]->k == Kind::Fun && e->a[0]->name == "Eq" && e->a[0]->a.size() == 2
             && e->a[1]->k == Kind::Sym)
             var = e->a[1]->name;
+        std::set<std::string> eqVars;
+        collectVars(p, eqVars);
+        if (eqVars.find(var) == eqVars.end())
+            throw std::runtime_error("symbol " + var + " does not appear in the equation");
         std::vector<double> c = polyCoeffs(p, var, 3);  // c[k] = a_k (x^k 的系数)
         int deg = 0;
         for (int k = 3; k >= 0; --k) if (std::fabs(c[k]) > 1e-9) { deg = k; break; }
@@ -1481,6 +1635,23 @@ static void rejectUnsupported(const EP &e, bool nested = false) {
     for (size_t i = 0; i < e->a.size(); ++i) rejectUnsupported(e->a[i], true);
 }
 
+// '%' 只支持二元取模：50% 这类孤立百分号必须明确报错，而不是抛空 token 错误
+static void validatePercent(const std::string &expr) {
+    if (expr.find('%') == std::string::npos) return;
+    for (size_t i = 0; i < expr.size(); ++i) {
+        if (expr[i] != '%') continue;
+        size_t l = i; while (l > 0 && std::isspace((unsigned char)expr[l - 1])) --l;
+        size_t r = i + 1; while (r < expr.size() && std::isspace((unsigned char)expr[r])) ++r;
+        char lc = l > 0 ? expr[l - 1] : 0;
+        char rc = r < expr.size() ? expr[r] : 0;
+        bool hasLeft = std::isalnum((unsigned char)lc) || lc == ')' || lc == ']' || (unsigned char)lc >= 0x80;
+        bool hasRight = std::isalnum((unsigned char)rc) || rc == '(' || rc == '['
+                        || rc == '+' || rc == '-' || (unsigned char)rc >= 0x80;
+        if (!hasLeft || !hasRight)
+            throw std::runtime_error("'%' is only supported as binary modulo, e.g. 5 % 2");
+    }
+}
+
 static void printResult(const EP &e) {
     rejectUnsupported(e);
     bool handled;
@@ -1503,12 +1674,11 @@ static void printResult(const EP &e) {
     collectVars(e, vars);
     if (vars.empty()) {
         double v = evalDouble(e, std::map<std::string, double>());
-        if (std::isfinite(v)) {
-            std::ostringstream os;
-            os << std::setprecision(12) << v;
-            std::cout << os.str() << std::endl;
-            return;
-        }
+        checkFinite(v, "evaluation");
+        std::ostringstream os;
+        os << std::setprecision(12) << v;
+        std::cout << os.str() << std::endl;
+        return;
     }
     std::cout << exprToString(simplify(e)) << std::endl;
 }
@@ -1532,6 +1702,7 @@ int main() {
         if (expr.empty()) continue;
         try {
             std::string normalized = normalize(expr);
+            validatePercent(normalized);
             EP e = parseExpression(normalized);
             printResult(e);
         } catch (const std::exception &ex) {
